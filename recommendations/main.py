@@ -16,45 +16,29 @@ def main():
     # remain only users that are presented in both train and test sets
     users_intersection = set(test_data["user_id"]) & set(train_data["user_id"])
     test_users = sorted(list(users_intersection))
-    
-    test_data = test_data[test_data["user_id"].isin(test_users)] #  keep only the test ratings from users who also have ratings in train_data (since metrics join left) 
-    liked = test_data[test_data["rating"] >= 4] # remain only recommended items that user actually liked in test time (put at least rating 4)
 
-    baseline_prediction = recommend.baseline(train_data, test_users)
-    measures.append(
-        metrics.measure(
-            predictions=baseline_prediction,
-            true_values=liked,
-            all_values=train_data["item_id"],
-            name="base_line",
-            metrics=None,
-            covered_items=train_data["item_id"],
-        )
-    )
+    test_data = test_data[test_data["user_id"].isin(test_users)]  #  keep only the test ratings from users who also have ratings in train_data (since metrics join left)
+    liked = test_data[test_data["rating"] >= 4]  # remain only recommended items that user actually liked in test time (put at least rating 4)
 
-    ease_prediction = recommend.ease(train_data, test_users)
-    measures.append(
-        metrics.measure(
-            predictions=ease_prediction,
-            true_values=liked,
-            all_values=train_data["item_id"],
-            name="ease",
-            metrics=None,
-            covered_items=train_data["item_id"],
-        )
-    )
+    models = {
+        "base_line": recommend.baseline,
+        "ease": recommend.ease,
+        "u2u": recommend.user2user_CF,
+        "i2i": recommend.item2item_CF,
+    }
 
-    u2u_prediction = recommend.user2user_CF(train_data, test_users)
-    measures.append(
-        metrics.measure(
-            predictions=u2u_prediction,
-            true_values=liked,
-            all_values=train_data["item_id"],
-            name="u2u",
-            metrics=None,
-            covered_items=train_data["item_id"],
+    for name, predict in models.items():
+        prediction = predict(train_data, test_users)
+        measures.append(
+            metrics.measure(
+                predictions=prediction,
+                true_values=liked,
+                all_values=train_data["item_id"],
+                name=name,
+                metrics=None,
+                covered_items=train_data["item_id"],
+            )
         )
-    )
 
     for m in measures:
         print(m)

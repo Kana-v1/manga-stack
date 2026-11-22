@@ -116,10 +116,10 @@ def user2user_CF(
             u2 [  3  0  4 ]          B [   2   0 ]
                                      C [   0   4 ]
                             
-        [u1, u1] = 1·1 + 2·2 + 0·0 = 5
-        [u1, u2] = 1·3 + 2·0 + 0·4 = 3   
-        [u2, u1] = 3·1 + 0·2 + 4·0 = 3
-        [u2, u2] = 3·3 + 0·0 + 4·4 = 25    
+        [u1, u1] = 1*1 + 2*2 + 0*0 = 5
+        [u1, u2] = 1*3 + 2*0 + 0*4 = 3   
+        [u2, u1] = 3*1 + 0*2 + 4*0 = 3
+        [u2, u2] = 3*3 + 0*0 + 4*4 = 25    
         """
 
         sq = (X**2) @ mask.T  # u1's squared ratings, summed over the items both u1 and u2 rated
@@ -130,10 +130,10 @@ def user2user_CF(
             u2 [  9  0  16 ]          B [   1   0 ]
                                       C [   0   1 ]
                             
-            sq[u1, u2] = 1·1 + 4·0 + 0·1 =  1    
-            sq[u2, u1] = 9·1 + 0·1 + 16·0 = 9  
-            sq[u1, u1] = 1·1 + 4·1 + 0·0 =  5
-            sq[u2, u2] = 9·1 + 0·0 + 16·1 = 25   
+            sq[u1, u2] = 1*1 + 4*0 + 0*1 =  1    
+            sq[u2, u1] = 9*1 + 0*1 + 16*0 = 9  
+            sq[u1, u1] = 1*1 + 4*1 + 0*0 =  5
+            sq[u2, u2] = 9*1 + 0*0 + 16*1 = 25   
         """
 
         denom = np.sqrt(sq * sq.T)
@@ -178,8 +178,8 @@ def user2user_CF(
         u2 [ 0.8    0    0.5 ]        u2 [ 0.5   −1  ]
         u3 [−0.2   0.5    0  ]        u3 [  0     2  ]
 
-        [u1, p1] = 0·1   + 0.8·0.5  + (−0.2)·0 =  0.4
-        [u1, p2] = 0·0   + 0.8·(−1) + (−0.2)·2 = −1.2
+        [u1, p1] = 0*1   + 0.8*0.5  + (−0.2)*0 =  0.4
+        [u1, p2] = 0*0   + 0.8*(−1) + (−0.2)*2 = −1.2
         """
 
         denominator = np.abs(S) @ mask
@@ -222,11 +222,11 @@ def user2user_CF(
 
     # shrink similarity by how many movies the two users both rated:
     # the more shared movies, the more we trust that they really have similar taste
-    # 
+    #
     # shared movies         trust factor           sim 1.0 becomes
-    #  2                2 / (2 + 20)   ≈ 0.09           0.09
-    #  50               50 / (50 + 20)  ≈ 0.71          0.71
-    #  200              200 / (200 + 20) ≈ 0.91         0.91
+    #  2                2 / (2 + 20)   ~= 0.09           0.09
+    #  50               50 / (50 + 20)  ~= 0.71          0.71
+    #  200              200 / (200 + 20) ~= 0.91         0.91
     #
     mask = R_norm.notna().to_numpy(dtype=np.float64)  # 1 where rated
     n_common = mask @ mask.T - 1  # n(u1, u2): items both rated. -1 just because it's more smooth version, no special explanations
@@ -236,6 +236,184 @@ def user2user_CF(
     # filter out neighbors that aren't similar to the user
     np.fill_diagonal(S, 0)
     k = 50  # number of the most similar neighbours to each user to keep
+    kth = -np.partition(-S, k - 1, axis=1)[:, k - 1 : k]  # k-th largest similarity per row
+    S[S < kth] = 0
+
+    top_k_predictions, top_k_scores = calc_top_k_predictions(S)
+
+    users = []
+    items = []
+    ratings = []
+
+    for i, user in enumerate(test_users):
+        users.extend([user] * 10)
+        items.extend(top_k_predictions[i])
+        ratings.extend(top_k_scores[i])
+
+    return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
+
+
+def item2item_CF(
+    train_data: pd.DataFrame,
+    test_users: list[int],
+) -> pd.DataFrame:
+    R = train_data.pivot(index="user_id", columns="item_id", values="rating").fillna(0)  # ratings
+
+    R_nan = R.replace(0, np.nan)
+    R_mean = R_nan.mean(axis=1)  # mean ratings per user excluding items that user didn't rate
+    R = R_nan.sub(R_mean, axis=0)
+
+    def calc_similarities() -> np.ndarray:
+        """
+        i - item
+        u - user
+        R - ratings minus each user's mean
+
+        sim(i1, i2) = nominator / denominator
+
+        nominator = R[u1][i1] * R[u1][i2] + R[u2][i1] * R[u2][i2]
+        denominator = sqrt( R[u1][i1]^2 + R[u2][i1]^2 ) * sqrt( R[u1][i2]^2 + R[u2][i2]^2 )
+
+        [!] only users who rated both i1 and i2
+        """
+
+        R_arr = R.to_numpy(dtype=np.float64)
+
+        mask = ~np.isnan(R_arr)  # True where rated
+        R_arr = np.nan_to_num(R_arr)  # unrated -> 0
+
+        nominator = R_arr.T @ R_arr
+        """
+               R_arr.T (3×2)            R_arr (2×3)
+                  u1  u2                  i1 i2 i3
+            i1 [   1   3 ]           u1 [  1  2  0 ]
+            i2 [   2   0 ]           u2 [  3  0  4 ]
+            i3 [   0   4 ]              
+            
+                            
+        [i1, i1] = 1*1 + 3*3 = 10
+        [i1, i2] = 1*2 + 3*0 = 2   
+        [i2, i1] = 2*1 + 0*3 = 2
+        [i2, i2] = 2*2 + 0*0 =4
+        """
+
+        sq = (R_arr.T**2) @ mask
+        """
+                 R_arr.T ** 2                    mask
+                  u1   u2                      i1  i2  i3      
+            i1 [   1   9    ]           u1 [   1   1   0   ]
+            i2 [   4   0    ]           u2 [   1   0   1   ]
+            i3 [   0   16   ]
+                            
+            sq[i1, i1] = 1 * 1 + 9 * 1 = 10
+            sq[i1, i2] = 1 * 1 + 9 * 0 = 1
+            sq[i2, i1] = 4 * 1 + 0 * 1 = 4
+            sq[i2, i2] = 4 * 1 + 0 * 0 = 4
+        """
+
+        denominator = np.sqrt(sq * sq.T)
+
+        S = np.divide(nominator, denominator, out=np.zeros_like(nominator), where=denominator > 0)
+        np.fill_diagonal(S, 1)  # [i1, i1] = 1
+
+        return S
+
+    def calc_top_k_predictions(S: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """
+        u - user we predict for
+        j - item we predict
+        i - one of j's top-k neighbours
+
+        r(u, j) = R_mean[u] + sum( R[u][i] * sim(j, i) ) / ( sum(|sim(j, i)|) + lambd )
+
+        [!] i runs over j's top-k neighbours that u rated
+        """
+        R_arr = R.to_numpy(dtype=np.float64)
+
+        mask = ~np.isnan(R_arr)  # True where rated
+        np.fill_diagonal(S, 0)
+        R_arr = np.nan_to_num(R_arr)  # unrated -> 0
+
+        # ---
+        nominator = R_arr @ S.T
+        """
+              R_arr (users × items)              S.T (items × items, symmetric before the cut)
+               i1    i2    i3                    i1    i2    i3
+        u1 [   1     0    -1  ]           i1 [   0    0.8  -0.2 ]
+        u2 [  0.5   -1     0  ]           i2 [  0.8    0    0.5 ]
+                                          i3 [ -0.2   0.5    0  ]
+
+        [u1, i1] = 1*0    + 0*0.8  + (-1)*(-0.2) =  0.2
+        [u1, i2] = 1*0.8  + 0*0    + (-1)*0.5    =  0.3
+        [u1, i3] = 1*(-0.2) + 0*0.5 + (-1)*0     = -0.2
+        [u2, i1] = 0.5*0  + (-1)*0.8 + 0*(-0.2)  = -0.8
+        [u2, i2] = 0.5*0.8 + (-1)*0  + 0*0.5     =  0.4
+        [u2, i3] = 0.5*(-0.2) + (-1)*0.5 + 0*0   = -0.6
+        """
+
+        denominator = mask @ np.abs(S).T  # .T: column j of S.T = row j of S = j's own top-k neighbours
+        """
+        S (after the cut)                     S.T
+        column j = items that picked j        column j = items j picked (its own top-k)
+
+            i1   i2   i3                          i1   i2   i3
+        i1 [  0   0.9   0  ]                  i1 [  0   0.9   0  ]
+        i2 [ 0.9   0    0  ]                  i2 [ 0.9   0   0.8 ]
+        i3 [  0   0.8   0  ]                  i3 [  0    0    0  ]
+        """       
+        
+        # rectify predictions when the user rated only a few of j's neighbours
+        lambd = 4  # 1-5
+        denominator += lambd
+        """
+        item A: the user rated 1 of A's neighbours (sim 0.3), at +1.5
+
+        without lam:  0.45 / 0.3       = +1.50
+        with lam:     0.45 / (0.3 + 2) = +0.20
+
+        item B: the user rated 10 of B's neighbours (sim 0.3 each), each at +1.0
+        without lam:  3.0 / 3.0        = +1.00
+        with lam:     3.0 / (3.0 + 2)  = +0.60
+
+        A.without_lam > B.without_lam, but A.with_lam < B.with_lam
+
+        lambd is an imaginary neighbour item that the user rated exactly at their average (0 after centring).
+        It adds nothing to the nominator, only weight to the denominator, so it pulls predictions
+        based on little evidence towards the user's mean. It changes the ranking: that's the point.
+        """
+
+        R_pred = np.divide(nominator, denominator, out=np.zeros_like(nominator), where=denominator > 0)
+        R_pred = R_mean.to_numpy()[:, None] + R_pred  # predicted ratings: add each user's mean to their row
+
+        R_pred[mask] = -np.inf  # never recommend items the user rated in train
+
+        rows = R.index.get_indexer(pd.Index(test_users))  # matrix row of each test user
+        P = R_pred[rows]
+
+        top_k_cols = np.argsort(P, axis=1, descending=True)[:, :10]
+        top_k_preds = R.columns.to_numpy()[top_k_cols].tolist()
+        top_k_scores = np.take_along_axis(P, top_k_cols, axis=1).tolist()
+
+        return (top_k_preds, top_k_scores)
+
+    S = calc_similarities()
+
+    # shrink similarity by how many users rated both movies:
+    # the more users rated both movies, the more we trust that these movies are in fact similar
+    #
+    # shared users      trust factor            sim 1.0 becomes
+    #  2                1 / (1 + 20)   ~= 0.05           0.05
+    #  50               49 / (49 + 20)  ~= 0.71          0.71
+    #  200              199 / (199 + 20) ~= 0.91         0.91
+    #
+    mask = R.notna().to_numpy(dtype=np.float64)  # 1 where rated
+    n_common = mask.T.astype(np.float64) @ mask - 1  # users who rated both items, minus 1
+    beta = 20  # how many shared users you need before you trust a similarity
+    S *= n_common / (n_common + beta)
+
+    # filter out neighbors that aren't similar to the item
+    np.fill_diagonal(S, 0)
+    k = 50  # number of the most similar neighbours to each item to keep
     kth = -np.partition(-S, k - 1, axis=1)[:, k - 1 : k]  # k-th largest similarity per row
     S[S < kth] = 0
 
