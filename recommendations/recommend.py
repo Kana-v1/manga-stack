@@ -234,10 +234,11 @@ def user2user_CF(
     S *= n_common / (n_common + beta)
 
     # filter out neighbors that aren't similar to the user
-    np.fill_diagonal(S, 0)
-    k = 50  # number of the most similar neighbours to each user to keep
-    kth = -np.partition(-S, k - 1, axis=1)[:, k - 1 : k]  # k-th largest similarity per row
-    S[S < kth] = 0
+    # TODO: this is wrong. I should filter, and then cut. Instead of cut then filter (like it's done here)
+    # np.fill_diagonal(S, 0)
+    # k = 50  # number of the most similar neighbours to each user to keep
+    # kth = -np.partition(-S, k - 1, axis=1)[:, k - 1 : k]  # k-th largest similarity per row
+    # S[S < kth] = 0
 
     top_k_predictions, top_k_scores = calc_top_k_predictions(S)
 
@@ -407,15 +408,17 @@ def item2item_CF(
     #  200              199 / (199 + 20) ~= 0.91         0.91
     #
     mask = R.notna().to_numpy(dtype=np.float64)  # 1 where rated
-    n_common = mask.T.astype(np.float64) @ mask - 1  # users who rated both items, minus 1
+    n_common = mask.T @ mask - 1  # users who rated both items, minus 1
     beta = 20  # how many shared users you need before you trust a similarity
     S *= n_common / (n_common + beta)
 
-    # filter out neighbors that aren't similar to the item
-    np.fill_diagonal(S, 0)
-    k = 50  # number of the most similar neighbours to each item to keep
-    kth = -np.partition(-S, k - 1, axis=1)[:, k - 1 : k]  # k-th largest similarity per row
-    S[S < kth] = 0
+    # # filter out neighbors that aren't similar to the item
+    # TODO: this is wrong. I should filter, and then cut. Instead of cut then filter (like it's done here)
+    # np.fill_diagonal(S, 0)
+    # k = 50  # number of the most similar neighbours to each item to keep
+    # kth = -np.partition(-S, k - 1, axis=1)[:, k - 1 : k]  # k-th largest similarity per row
+    # S[S < kth] = 0
+    
 
     top_k_predictions, top_k_scores = calc_top_k_predictions(S)
 
