@@ -155,6 +155,23 @@ class JobStatus(Job):
     chapter: str | None = None  # "<title> <chapter name>", when the job knows it
 
 
+class JobUpdate(Struct):
+    """One line that a job process (job_process.py) writes to the service: a job's new state."""
+
+    kind: Kind
+    chapter_id: int
+    job: Job
+    chapter: str | None = None  # "<title> <chapter name>", when the job knows it
+
+
+class ModelInfo(Struct):
+    """What `job_process.py check` answers: the model loads, and where it runs."""
+
+    device: str  # "cuda" or "cpu"
+    dtype: str  # "torch.float16" or "torch.float32"
+    scale: int  # 2 for a 2x model
+
+
 # ---------------------------------------------------------------- the pass history
 
 type Trigger = Literal["scheduled", "manual"]  # what started a pass

@@ -22,6 +22,8 @@ The modules in this folder:
   history.py          one line per pass, kept across restarts
   planner.py          what to upscale ahead of the reader, and which downloads to delete
   jobs.py             the queue of jobs: download and upscale a chapter, or read its text
+  job_process.py      one job in a process of its own, so its memory goes back when it ends
+  memory.py           memory of this process and of the system, for the log
   cleanup.py          delete the downloads of read chapters
   download_record.py  the chapters whose download readahead made (a state file)
   tags.py             the "upscaled" tag that the chapter list shows (chapter meta on the server)
@@ -49,13 +51,14 @@ from pydantic_core import to_jsonable_python
 import background
 import history
 import jobs
+import memory
 import ocr
-import pages
 import planner
 from config import INTERVAL_MINUTES, MODEL_PATH, PORT, SERVER_URL
-from datatypes import Health, Kind
+from datatypes import Health, Kind, ModelInfo
 
 log = logging.getLogger("readahead")
+MODEL = ModelInfo(device="?", dtype="?", scale=0)  # set at the start, from jobs.check_model()
 # The reader runs on the origin of the server. Only the reader can read /api/ocr from the browser.
 READER_ORIGINS = {f"http://{host}:{urlsplit(SERVER_URL).port}" for host in ("127.0.0.1", "localhost")}
 
@@ -72,7 +75,7 @@ def health() -> Health:
         next_pass = history.stamp(due) if due else "now"
     return Health(
         ok=True,
-        device=str(pages.device),
+        device=MODEL.device,
         model=os.path.basename(MODEL_PATH),
         pass_running=background.running.locked(),
         last_pass=last[0] if last else None,
@@ -140,8 +143,10 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    MODEL = jobs.check_model()  # loads the model in a job process: the service does not hold it
     model = os.path.basename(MODEL_PATH)
-    log.info("model %s on %s (%s), %sx, port %s", model, pages.device, pages.dtype, pages.model.scale, PORT)
+    log.info("model %s on %s (%s), %sx, port %s", model, MODEL.device, MODEL.dtype, MODEL.scale, PORT)
+    log.info("service memory: %s", memory.line())
     threading.Thread(target=jobs.worker, daemon=True).start()
     if INTERVAL_MINUTES:
         threading.Thread(target=background.scheduler, daemon=True).start()
