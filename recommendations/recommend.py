@@ -361,8 +361,8 @@ def item2item_CF(
         i1 [  0   0.9   0  ]                  i1 [  0   0.9   0  ]
         i2 [ 0.9   0    0  ]                  i2 [ 0.9   0   0.8 ]
         i3 [  0   0.8   0  ]                  i3 [  0    0    0  ]
-        """       
-        
+        """
+
         # rectify predictions when the user rated only a few of j's neighbours
         lambd = 4  # 1-5
         denominator += lambd
@@ -418,10 +418,144 @@ def item2item_CF(
     # k = 50  # number of the most similar neighbours to each item to keep
     # kth = -np.partition(-S, k - 1, axis=1)[:, k - 1 : k]  # k-th largest similarity per row
     # S[S < kth] = 0
-    
 
     top_k_predictions, top_k_scores = calc_top_k_predictions(S)
 
+    users = []
+    items = []
+    ratings = []
+
+    for i, user in enumerate(test_users):
+        users.extend([user] * 10)
+        items.extend(top_k_predictions[i])
+        ratings.extend(top_k_scores[i])
+
+    return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
+
+
+def als(
+    train_data: pd.DataFrame,
+    test_users: list[int],
+) -> pd.DataFrame:
+    """
+    Alternating Least Squares
+    """
+
+    user_num = len(train_data["user_id"].unique())
+    items_num = len(train_data["item_id"].unique())
+    num_features = 32
+
+    def loss_fn(
+        C: np.ndarray,
+        P: np.ndarray,
+        X: np.ndarray,
+        Y: np.ndarray,
+        lambd: float = 0.01,
+    ) -> np.float64:
+        """
+        C - confidences
+        P - true preferences
+        X - user factors
+        Y - item factors
+        lambd - regularization factor
+        """
+
+        P_predicted = X @ Y.T  # shape == users × items
+        P_err = np.square(P - P_predicted)
+
+        confidence_err = np.sum(C * P_err)
+
+        regularization = lambd * (np.sum(X**2) + np.sum(Y**2))
+
+        return confidence_err + regularization
+
+    def calc_confidences(
+        R: np.ndarray,
+        alpha: np.float64 = np.float64(25),  # 10-40
+        epsilon: np.float64 = np.float64(1),
+    ) -> np.ndarray:
+        """
+        R - ratings
+        alpha,epsilon - hyper params
+        """
+        return 1 + alpha * np.log10(1 + R / epsilon)
+
+    def calc_user_factors(Y: np.ndarray, C: np.ndarray, P: np.ndarray, R:np.ndarray, lambd: np.float64) -> np.ndarray:
+        """
+        Y - item factors
+        C - confidences
+        P - preferences
+        R - ratings
+        """
+        X = np.zeros((user_num, num_features))  # user factors
+        YtY = Y.T @ Y
+        reg = lambd * np.eye(num_features)  # regularization
+
+        for u in range(user_num):
+            items_idx = np.flatnonzero(R[u] > 0)  # items user interacted with
+            Y_u = Y[items_idx]
+            c_u = C[u, items_idx]
+            p_u = P[u, items_idx]
+
+            C_u = (c_u - 1)[:, None]  # make (n, 1) shape
+
+            A = YtY + Y_u.T @ (C_u * Y_u) + reg
+            b = Y_u.T @ (c_u * p_u)
+            x = np.linalg.solve(A, b)  # find x from Ax = b; x = (A^-1)b
+
+            X[u] = x
+
+        return X
+
+    def calc_item_factors(X: np.ndarray, C: np.ndarray, P: np.ndarray, R:np.ndarray, lambd: np.float64) -> np.ndarray:
+        """
+        X - user factors
+        C - confidences
+        P - preferences
+        R - ratings
+        """
+        Y = np.zeros((items_num, num_features))  # item factors
+        XtX = X.T @ X
+        reg = lambd * np.eye(num_features)  # regularization
+
+        for i in range(items_num):
+            users_idx = np.flatnonzero(R[:, i] > 0)  # users that items had interactions with
+            X_i = X[users_idx]
+            c_i = C[users_idx, i]
+            p_i = P[users_idx, i]
+
+            C_i = (c_i - 1)[:, None]  # make (n, 1) shape
+
+            A = XtX + X_i.T @ (C_i * X_i) + reg
+            b = X_i.T @ (c_i * p_i)
+            y = np.linalg.solve(A, b)  # find y from Ay = b; y = (A^-1)b
+
+            Y[i] = y
+
+        return Y
+
+    R_df = train_data.pivot(index="user_id", columns="item_id", values="rating").fillna(0)  # ratings
+    R = R_df.to_numpy()                 
+    P = (R > 0).astype(np.float64)      # binary preferences (similar metrics)
+    C = calc_confidences(R, alpha=np.float64(30))             
+
+    rng = np.random.default_rng(42)
+    Y = rng.normal(0, 0.01, size=(items_num, num_features))
+
+    lambd = np.float64(20)
+    for i in range(10):
+        X = calc_user_factors(Y, C, P, R, lambd)
+        Y = calc_item_factors(X, C, P, R, lambd)     
+        # print(i, loss_fn(C, P, X, Y, lambd))          
+        
+    user_ids = R_df.index.get_indexer(pd.Index(test_users))  
+    S = X[user_ids] @ Y.T # type: ignore # scores
+    S[P[user_ids] > 0] = -np.inf # don't recommend what they've seen
+
+    top_k_cols = np.argsort(S, axis=1, descending=True)[:, :10]
+    top_k_predictions = R_df.columns.to_numpy()[top_k_cols].tolist()
+    top_k_scores = np.take_along_axis(S, top_k_cols, axis=1).tolist()
+            
     users = []
     items = []
     ratings = []

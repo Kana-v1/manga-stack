@@ -2,6 +2,7 @@ import dataset
 
 import metrics
 import recommend
+import pandas as pd
 
 
 def main():
@@ -21,10 +22,11 @@ def main():
     liked = test_data[test_data["rating"] >= 4]  # remain only recommended items that user actually liked in test time (put at least rating 4)
 
     models = {
-        "base_line": recommend.baseline,
-        "ease": recommend.ease,
-        "u2u": recommend.user2user_CF,
-        "i2i": recommend.item2item_CF,
+        # "base_line": recommend.baseline,
+        # "ease": recommend.ease,
+        # "u2u": recommend.user2user_CF,
+        # "i2i": recommend.item2item_CF,
+        "als": recommend.als,
     }
 
     for name, predict in models.items():
@@ -40,9 +42,11 @@ def main():
             )
         )
 
-    for m in measures:
-        print(m)
-
-
+    table = pd.concat(measures)   
+    print(table.to_string())      
+        
 if __name__ == "__main__":
     main()
+
+
+# TODO: I can approximate nearest search for "these are similar" titles in on the title page

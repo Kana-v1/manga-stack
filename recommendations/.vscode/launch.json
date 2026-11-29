@@ -1,0 +1,18 @@
+{
+  // Run and Debug (F5) in a VS Code window opened on the recommendations folder.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "recommendations: main.py",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "cwd": "${workspaceFolder}",
+      // The venv of this folder, whatever interpreter VS Code has selected.
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "console": "integratedTerminal",
+      // Step into your own code only, not into pandas.
+      "justMyCode": true
+    }
+  ]
+}
