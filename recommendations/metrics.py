@@ -1,7 +1,6 @@
 import pandas as pd
 from copy import deepcopy
-
-K = 10
+import numpy as np
 
 
 def measure(
@@ -12,18 +11,31 @@ def measure(
     metrics: pd.DataFrame | None,
     covered_items: pd.Series | None,
 ) -> pd.DataFrame:
+    ks = [
+        # 3,
+        # 5,
+        10,
+    ]
     if metrics is None:
-        metrics = pd.DataFrame(columns=["hit_rate@K", "coverage@K"])
+        metrics = pd.DataFrame(columns=[[f"hit_rate@{k}", f"coverage@{k}"] for k in ks])
 
-    metrics.loc[name, "hit_rate@K"] = _metric_wrap(
-        predictions=predictions,
-        ground_truth=true_values,
-        k=K,
-        metric_by_user=_user_hr,
-    )[0]
+    for k in ks:
+        metrics.loc[name, f"hit_rate@{k}"] = _metric_wrap(
+            predictions=predictions,
+            ground_truth=true_values,
+            k=k,
+            metric_by_user=_user_hr,
+        )[0]
 
-    if covered_items is not None:
-        metrics.loc[name, "coverage@K"] = _coverage(predictions, K, all_values)
+        metrics.loc[name, f"ndcg@{k}"] = _metric_wrap(
+            predictions=predictions,
+            ground_truth=true_values,
+            k=k,
+            metric_by_user=_user_ndcg,
+        )[0]
+
+        if covered_items is not None:
+            metrics.loc[name, f"coverage@{k}"] = _coverage(predictions, k, all_values)
 
     return metrics
 
@@ -47,42 +59,49 @@ def _metric_wrap(
     """
     top_k_predictions = _leave_top_k(predictions, k, "user_id", "rating")
     # prepare score lists
-    predictions_grouped = (
-        top_k_predictions.sort_values(["user_id", "rating"], ascending=[False, False])
-        .groupby("user_id")["item_id"]
-        .apply(list)
-        .rename("pred_list")
-    )
+    predictions_grouped = top_k_predictions.sort_values(["user_id", "rating"], ascending=[False, False]).groupby("user_id")["item_id"].apply(list).rename("pred_list")
 
-    gt_grouped = (
-        ground_truth.groupby("user_id")["item_id"].apply(list).rename("gt_list")
-    )
+    gt_grouped = ground_truth.groupby("user_id")["item_id"].apply(list).rename("gt_list")
     to_compare = gt_grouped.to_frame().join(predictions_grouped, how="left")
-    to_compare["pred_list"] = to_compare["pred_list"].apply(
-        lambda x: x if isinstance(x, list) else []
-    )
+    to_compare["pred_list"] = to_compare["pred_list"].apply(lambda x: x if isinstance(x, list) else [])
     # compute metric
-    metric_by_user = to_compare.apply(metric_by_user, axis=1)
+    metric_by_user = to_compare.apply(metric_by_user, args=(k,), axis=1)
 
     return metric_by_user.mean(), metric_by_user
 
 
-def _user_hr(row: pd.Series) -> int:
+def _user_hr(row: pd.Series, _: int) -> int:
     """
     Calculate HitRate value.
-    
-    Hitrate  measures how many users got at least one useful recommendation. 
+
+    Hitrate  measures how many users got at least one useful recommendation.
     A recommendation is useful if the user really watched it later, in the test period
 
     'row' contains
         a list of ground truth items in ``gt_items`` and
         a list of recommended items in ``pred_list``.
     """
+    gt = set(row["gt_list"])
+
     for item in row["pred_list"]:
-        if item in row["gt_list"]:
+        if item in gt:
             return 1
 
     return 0
+
+
+def _user_ndcg(row: pd.Series, k: int) -> float:
+    """
+    Normalized Discounted Cumulative Gain
+
+    measures how well rec sys ranks relevant elements
+    """
+
+    gt = set(row["gt_list"])
+    dcg = sum(1 / np.log2(i + 2) for i, item in enumerate(row["pred_list"]) if item in gt)
+    idcg = sum(1 / np.log2(i + 2) for i in range(min(len(gt), k)))
+
+    return dcg / idcg
 
 
 def _coverage(predictions: pd.DataFrame, k: int, all_items: pd.Series) -> float:
@@ -95,17 +114,13 @@ def _coverage(predictions: pd.DataFrame, k: int, all_items: pd.Series) -> float:
     'all_items' contains
         a list of item ids ``item_id``
     """
-    top_k_predictions = set(
-        _leave_top_k(predictions, k, "user_id", "rating")["item_id"].values
-    )
+    top_k_predictions = set(_leave_top_k(predictions, k, "user_id", "rating")["item_id"].values)
     all_items_unique = set(all_items.unique())
 
     return len(top_k_predictions & all_items_unique) / len(all_items_unique)
 
 
-def _leave_top_k(
-    predictions: pd.DataFrame, k: int, group_by_col: str, order_by_col: str
-) -> pd.DataFrame:
+def _leave_top_k(predictions: pd.DataFrame, k: int, group_by_col: str, order_by_col: str) -> pd.DataFrame:
     """
     crop predictions to leave top-k recommendations for each user
     """
@@ -113,9 +128,7 @@ def _leave_top_k(
         return predictions
 
     cropped_pred = deepcopy(predictions)
-    cropped_pred["rank"] = cropped_pred.groupby(group_by_col)[[order_by_col]].rank(
-        method="first", ascending=False
-    )
+    cropped_pred["rank"] = cropped_pred.groupby(group_by_col)[[order_by_col]].rank(method="first", ascending=False)
 
     cropped_pred = cropped_pred[cropped_pred["rank"] <= k].drop(columns=["rank"])
     return cropped_pred

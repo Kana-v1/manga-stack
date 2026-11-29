@@ -5,6 +5,7 @@ import zipfile
 from dataclasses import dataclass
 
 import pandas as pd
+import numpy as np
 
 # MovieLens 1M: 1,000,209 ratings (1 to 5 stars) of 3,706 films by 6,040 users, from GroupLens.
 # The zip is about 6 MB. It is downloaded once, into DATA_DIR.
@@ -16,9 +17,30 @@ DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 class MovieLens:
     """The three tables of MovieLens 1M, with the column names that rs_datasets uses."""
 
-    ratings: pd.DataFrame  # user_id, item_id, rating, timestamp (seconds since 1970)
+    ratings: pd.DataFrame  # user_id, item_id, rating, timestamp (seconds since 1970), watch_time_frac
     items: pd.DataFrame  # item_id, title, genres ("Action|Comedy")
     users: pd.DataFrame  # user_id, gender, age, occupation, zip_code
+    
+    def synthesize_implicit_feedback(self):
+        def add_watch_time(movies, noise: float = 0.15, seed: int = 42):
+            ratings = movies.ratings
+            ratings_norm = (ratings["rating"] - 1.0) / 4.0  # 1..5 -> 0..1
+
+            rng = np.random.default_rng(seed)
+            watch_frac = np.clip(ratings_norm + rng.normal(0, noise, size=len(ratings)), 0.0, 1.0)
+
+            ratings["watch_time_frac"] = watch_frac
+            
+            # import matplotlib.pyplot as plt
+            
+            # ratings.boxplot(column="watch_time_frac", by="rating")
+            # plt.suptitle("")
+            # plt.title("Watch Time (%) by Rating")
+            # plt.ylabel("Watch Time (%)")
+            # plt.show()
+            
+        add_watch_time(self)
+        
 
 
 def load_movielens() -> MovieLens:
@@ -30,9 +52,6 @@ def load_movielens() -> MovieLens:
         with urllib.request.urlopen(MOVIELENS_URL) as response:
             zipfile.ZipFile(io.BytesIO(response.read())).extractall(DATA_DIR)
 
-    # 2. Read the three files. Each line is one row, with "::" between the fields:
-    #    "1::1193::5::978300760". The files are Latin-1, not UTF-8 (film titles such as
-    #    "Amélie"). The "python" engine is necessary because the separator has 2 characters.
     def read(name: str, columns: list[str]) -> pd.DataFrame:
         return pd.read_csv(
             os.path.join(folder, name),
@@ -41,9 +60,17 @@ def load_movielens() -> MovieLens:
             names=columns,
             encoding="latin-1",
         )
-
-    return MovieLens(
+        
+    movies = MovieLens(
         ratings=read("ratings.dat", ["user_id", "item_id", "rating", "timestamp"]),
         items=read("movies.dat", ["item_id", "title", "genres"]),
         users=read("users.dat", ["user_id", "gender", "age", "occupation", "zip_code"]),
     )
+
+    movies.synthesize_implicit_feedback()    
+    
+
+    return movies 
+
+
+
