@@ -436,14 +436,21 @@ def item2item_CF(
 def als(
     train_data: pd.DataFrame,
     test_users: list[int],
+    num_factors: int = 16,
+    alpha: int = 15,
+    epsilon: float = 10,
+    lambd: float = 100
 ) -> pd.DataFrame:
     """
     Alternating Least Squares
+    
+    alpha/epsilon - hyper params for confidence calculations
+    lambd - hyper param for factors calculations
     """
+
 
     user_num = len(train_data["user_id"].unique())
     items_num = len(train_data["item_id"].unique())
-    num_features = 32
 
     def loss_fn(
         C: np.ndarray,
@@ -480,16 +487,16 @@ def als(
         """
         return 1 + alpha * np.log10(1 + R / epsilon)
 
-    def calc_user_factors(Y: np.ndarray, C: np.ndarray, P: np.ndarray, R:np.ndarray, lambd: np.float64) -> np.ndarray:
+    def calc_user_factors(Y: np.ndarray, C: np.ndarray, P: np.ndarray, R: np.ndarray, lambd: np.float64) -> np.ndarray:
         """
         Y - item factors
         C - confidences
         P - preferences
         R - ratings
         """
-        X = np.zeros((user_num, num_features))  # user factors
+        X = np.zeros((user_num, num_factors))  # user factors
         YtY = Y.T @ Y
-        reg = lambd * np.eye(num_features)  # regularization
+        reg = lambd * np.eye(num_factors)  # regularization
 
         for u in range(user_num):
             items_idx = np.flatnonzero(R[u] > 0)  # items user interacted with
@@ -507,16 +514,16 @@ def als(
 
         return X
 
-    def calc_item_factors(X: np.ndarray, C: np.ndarray, P: np.ndarray, R:np.ndarray, lambd: np.float64) -> np.ndarray:
+    def calc_item_factors(X: np.ndarray, C: np.ndarray, P: np.ndarray, R: np.ndarray, lambd: np.float64) -> np.ndarray:
         """
         X - user factors
         C - confidences
         P - preferences
         R - ratings
         """
-        Y = np.zeros((items_num, num_features))  # item factors
+        Y = np.zeros((items_num, num_factors))  # item factors
         XtX = X.T @ X
-        reg = lambd * np.eye(num_features)  # regularization
+        reg = lambd * np.eye(num_factors)  # regularization
 
         for i in range(items_num):
             users_idx = np.flatnonzero(R[:, i] > 0)  # users that items had interactions with
@@ -535,27 +542,27 @@ def als(
         return Y
 
     R_df = train_data.pivot(index="user_id", columns="item_id", values="rating").fillna(0)  # ratings
-    R = R_df.to_numpy()                 
-    P = (R > 0).astype(np.float64)      # binary preferences (similar metrics)
-    C = calc_confidences(R, alpha=np.float64(30))             
+    R = R_df.to_numpy()
+    P = (R >= 4).astype(np.float64)  # only ratings 4+ are counter as liked 
+    C = calc_confidences(R, alpha=np.float64(alpha), epsilon=np.float64(epsilon))
 
     rng = np.random.default_rng(42)
-    Y = rng.normal(0, 0.01, size=(items_num, num_features))
+    Y = rng.normal(0, 0.01, size=(items_num, num_factors))
+    X = rng.normal(0, 0.01, size=(items_num, num_factors))  # make linter happy
 
-    lambd = np.float64(20)
     for i in range(10):
-        X = calc_user_factors(Y, C, P, R, lambd)
-        Y = calc_item_factors(X, C, P, R, lambd)     
-        # print(i, loss_fn(C, P, X, Y, lambd))          
-        
-    user_ids = R_df.index.get_indexer(pd.Index(test_users))  
-    S = X[user_ids] @ Y.T # type: ignore # scores
-    S[P[user_ids] > 0] = -np.inf # don't recommend what they've seen
+        X = calc_user_factors(Y, C, P, R, np.float64(lambd))
+        Y = calc_item_factors(X, C, P, R, np.float64(lambd))
+        # print(i, loss_fn(C, P, X, Y, lambd))
+
+    user_ids = R_df.index.get_indexer(pd.Index(test_users))
+    S = X[user_ids] @ Y.T  # scores
+    S[R[user_ids] > 0] = -np.inf  # don't recommend what they've seen
 
     top_k_cols = np.argsort(S, axis=1, descending=True)[:, :10]
     top_k_predictions = R_df.columns.to_numpy()[top_k_cols].tolist()
     top_k_scores = np.take_along_axis(S, top_k_cols, axis=1).tolist()
-            
+
     users = []
     items = []
     ratings = []
@@ -566,7 +573,6 @@ def als(
         ratings.extend(top_k_scores[i])
 
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
-
 
 def _empty_prediction() -> pd.DataFrame:
     return pd.DataFrame({"user_id": [], "item_id": [], "rating": []})
