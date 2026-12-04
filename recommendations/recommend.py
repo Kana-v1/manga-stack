@@ -1,12 +1,14 @@
 import pandas as pd
 import numpy as np
 from scipy.sparse import dok_matrix
+import dataset
+from copy import deepcopy
 
 
-def baseline(
-    train_data: pd.DataFrame,
-    test_users: list[int],
-) -> pd.DataFrame:
+def baseline(data: dataset.TrainSet) -> pd.DataFrame:
+    train_data = data.ratings
+    target_users = data.target_users
+    
     popular_items = train_data["item_id"].value_counts().index  # most popular first
     seen = train_data.groupby("user_id")["item_id"].apply(set)  # items each user rated in train
 
@@ -14,7 +16,7 @@ def baseline(
     items = []
     ratings = []
 
-    for i, user in enumerate(test_users):
+    for i, user in enumerate(target_users):
         unseen_popular = [item for item in popular_items if item not in seen[user]][:10]
         users.extend([user] * 10)
         items.extend(unseen_popular)
@@ -23,10 +25,10 @@ def baseline(
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
 
-def ease(
-    train_data: pd.DataFrame,
-    test_users: list[int],
-) -> pd.DataFrame:
+def ease(data: dataset.TrainSet) -> pd.DataFrame:
+    train_data = data.ratings
+    test_users = data.target_users
+    
     user_num = train_data["user_id"].max() + 1
     item_num = train_data["item_id"].max() + 1
 
@@ -76,10 +78,10 @@ def ease(
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
 
-def user2user_CF(
-    train_data: pd.DataFrame,
-    test_users: list[int],
-) -> pd.DataFrame:
+def user2user_CF(data: dataset.TrainSet) -> pd.DataFrame:
+    train_data = data.ratings
+    test_users = data.target_users
+    
     user_num = len(train_data["user_id"].unique())
     items_num = len(train_data["item_id"].unique())
 
@@ -254,10 +256,10 @@ def user2user_CF(
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
 
-def item2item_CF(
-    train_data: pd.DataFrame,
-    test_users: list[int],
-) -> pd.DataFrame:
+def item2item_CF(data: dataset.TrainSet) -> pd.DataFrame:
+    train_data = data.ratings
+    test_users = data.target_users
+    
     R = train_data.pivot(index="user_id", columns="item_id", values="rating").fillna(0)  # ratings
 
     R_nan = R.replace(0, np.nan)
@@ -434,8 +436,7 @@ def item2item_CF(
 
 
 def als(
-    train_data: pd.DataFrame,
-    test_users: list[int],
+    data: dataset.TrainSet,
     num_factors: int = 16,
     alpha: int = 15,
     epsilon: float = 10,
@@ -446,8 +447,12 @@ def als(
     
     alpha/epsilon - hyper params for confidence calculations
     lambd - hyper param for factors calculations
+    
+    paper: https://yifanhu.net/PUB/cf.pdf
     """
 
+    train_data = data.ratings
+    test_users = data.target_users
 
     user_num = len(train_data["user_id"].unique())
     items_num = len(train_data["item_id"].unique())
@@ -573,6 +578,37 @@ def als(
         ratings.extend(top_k_scores[i])
 
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
+
+def nfc(data: dataset.TrainSet) -> pd.DataFrame:
+    model = NFC(data)
+    model._prepare_data()
+    return _empty_prediction()
+
+class NFC:
+    """
+    Neural Collaborative Filtering (Two tower)
+    """
+    
+    data: dataset.TrainSet
+    negative_ratio: int
+    
+    def __init__(self, data: dataset.TrainSet, negative_ratio: int = 4) -> None:
+        self.data = deepcopy(data)
+        self.negative_ratio = negative_ratio
+        pass
+    
+    def _prepare_data(self) -> None:
+        print("asd")
+        print(self.data.items.head(2))
+        return
+    
+    def train(self) -> None:
+        return
+    
+    def recommend(self) -> pd.DataFrame:
+        self._prepare_data()
+        return _empty_prediction()
+    
 
 def _empty_prediction() -> pd.DataFrame:
     return pd.DataFrame({"user_id": [], "item_id": [], "rating": []})
