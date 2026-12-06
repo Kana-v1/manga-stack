@@ -17,7 +17,7 @@ def main():
         # "u2u": recommend.user2user_CF,
         # "i2i": recommend.item2item_CF,
         # "als": recommend.als,
-        # "nfc": recommend.nfc,
+        "nfc": recommend.nfc,
     }
     
     measures = list()
@@ -40,7 +40,7 @@ def main():
     print(table.to_string())
 
 
-def try_als() -> list[Callable[[pd.DataFrame, list[int]], pd.DataFrame]]:
+def try_als() -> list[Callable[[dataset.TrainSet], pd.DataFrame]]:
     """
     try difference hyper params for als
     """
@@ -59,9 +59,9 @@ def try_als() -> list[Callable[[pd.DataFrame, list[int]], pd.DataFrame]]:
 
     params = [{"num_factors": num_factors, "alpha": alpha, "epsilon": 1, "lambd": lambd, "epsilon": epsilon} for alpha, lambd, num_factors, epsilon in product([5, 15], [50, 100], [16, 32], [3.162, 10])]  # select over top n params across all params
 
-    def als_verbose(train_data: pd.DataFrame, test_users: list[int], **kwargs) -> pd.DataFrame:
+    def als_verbose(train_data: dataset.TrainSet, **kwargs) -> pd.DataFrame:
         print(f"alpha: {kwargs['alpha']}, lambd: {kwargs['lambd']}, num_factors: {kwargs['num_factors']}, epsilon: {kwargs['epsilon']}")
-        return recommend.als(train_data, test_users, **kwargs)
+        return recommend.als(train_data, **kwargs)
 
     # the best is alpha: 15, lambd: 100, num_factors: 32, epsilon: 10. But same params with factors == 16 has almost same metrics but better speed
     return [partial(als_verbose, **param) for param in params]

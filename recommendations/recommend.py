@@ -3,12 +3,13 @@ import numpy as np
 from scipy.sparse import dok_matrix
 import dataset
 from copy import deepcopy
+import re
 
 
 def baseline(data: dataset.TrainSet) -> pd.DataFrame:
     train_data = data.ratings
     target_users = data.target_users
-    
+
     popular_items = train_data["item_id"].value_counts().index  # most popular first
     seen = train_data.groupby("user_id")["item_id"].apply(set)  # items each user rated in train
 
@@ -28,7 +29,7 @@ def baseline(data: dataset.TrainSet) -> pd.DataFrame:
 def ease(data: dataset.TrainSet) -> pd.DataFrame:
     train_data = data.ratings
     test_users = data.target_users
-    
+
     user_num = train_data["user_id"].max() + 1
     item_num = train_data["item_id"].max() + 1
 
@@ -81,7 +82,7 @@ def ease(data: dataset.TrainSet) -> pd.DataFrame:
 def user2user_CF(data: dataset.TrainSet) -> pd.DataFrame:
     train_data = data.ratings
     test_users = data.target_users
-    
+
     user_num = len(train_data["user_id"].unique())
     items_num = len(train_data["item_id"].unique())
 
@@ -259,7 +260,7 @@ def user2user_CF(data: dataset.TrainSet) -> pd.DataFrame:
 def item2item_CF(data: dataset.TrainSet) -> pd.DataFrame:
     train_data = data.ratings
     test_users = data.target_users
-    
+
     R = train_data.pivot(index="user_id", columns="item_id", values="rating").fillna(0)  # ratings
 
     R_nan = R.replace(0, np.nan)
@@ -435,19 +436,13 @@ def item2item_CF(data: dataset.TrainSet) -> pd.DataFrame:
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
 
-def als(
-    data: dataset.TrainSet,
-    num_factors: int = 16,
-    alpha: int = 15,
-    epsilon: float = 10,
-    lambd: float = 100
-) -> pd.DataFrame:
+def als(data: dataset.TrainSet, num_factors: int = 16, alpha: int = 15, epsilon: float = 10, lambd: float = 100) -> pd.DataFrame:
     """
     Alternating Least Squares
-    
+
     alpha/epsilon - hyper params for confidence calculations
     lambd - hyper param for factors calculations
-    
+
     paper: https://yifanhu.net/PUB/cf.pdf
     """
 
@@ -548,7 +543,7 @@ def als(
 
     R_df = train_data.pivot(index="user_id", columns="item_id", values="rating").fillna(0)  # ratings
     R = R_df.to_numpy()
-    P = (R >= 4).astype(np.float64)  # only ratings 4+ are counter as liked 
+    P = (R >= 4).astype(np.float64)  # only ratings 4+ are counter as liked
     C = calc_confidences(R, alpha=np.float64(alpha), epsilon=np.float64(epsilon))
 
     rng = np.random.default_rng(42)
@@ -579,36 +574,71 @@ def als(
 
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
+
 def nfc(data: dataset.TrainSet) -> pd.DataFrame:
     model = NFC(data)
     model._prepare_data()
     return _empty_prediction()
 
+
 class NFC:
     """
     Neural Collaborative Filtering (Two tower)
     """
-    
+
     data: dataset.TrainSet
     negative_ratio: int
-    
+
     def __init__(self, data: dataset.TrainSet, negative_ratio: int = 4) -> None:
         self.data = deepcopy(data)
         self.negative_ratio = negative_ratio
         pass
-    
-    def _prepare_data(self) -> None:
-        print("asd")
-        print(self.data.items.head(2))
-        return
-    
+
+    def _prepare_data(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """
+        Encode the static user and item attributes as model inputs.
+
+        Returns (item_features, user_features):
+
+        item_features - one row per film, index item_id
+            <genre>      0/1, one column per genre ("Action" .. "Western"); a film can have several
+            decade       int code 0..9: 1910s -> 0 .. 2000s -> 9, from the year in the title
+
+        user_features - one row per user, index user_id
+            gender       float 0/1: 1 = F, 0 = M
+            age          int code 0..6 for the ML-1M age buckets:
+                         under 18, 18-24, 25-34, 35-44, 45-49, 50-55, 56+
+            occupation   int code 0..20
+            zip_region   int 0..9, first digit of the US zip code
+
+        Int codes are meant for embedding lookups; 0/1 columns go in as they are.
+        """
+        items = self.data.items
+        item_features = items["genres"].str.get_dummies(sep="|")  # columns of 0/1
+        year = items["title"].str.extract(r"\((\d{4})\)\s*$")[0].astype(int)  # "Toy Story (1995)" -> 1995
+        item_features["decade"] = (year // 10).astype("category").cat.codes  # 1910s..2000s -> 0..9
+        item_features.index = items["item_id"]
+
+        users = self.data.users
+        user_features = pd.DataFrame(
+            {
+                "gender": (users["gender"] == "F").astype(np.float32),
+                "age": users["age"].astype("category").cat.codes,  # buckets -> 0..6
+                "occupation": users["occupation"],  # already 0..20
+                "zip_region": users["zip_code"].str[0].astype(int),  # first digit, 0..9
+            }
+        )
+        user_features.index = users["user_id"]
+
+        return item_features, user_features
+
     def train(self) -> None:
         return
-    
+
     def recommend(self) -> pd.DataFrame:
         self._prepare_data()
         return _empty_prediction()
-    
+
 
 def _empty_prediction() -> pd.DataFrame:
     return pd.DataFrame({"user_id": [], "item_id": [], "rating": []})

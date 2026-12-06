@@ -46,7 +46,7 @@ class MovieLens:
 class TrainSet:  # everything a model may see
     ratings: pd.DataFrame  # train-period interactions only
     users: pd.DataFrame  # static user features (gender, age, occupation, zip)
-    items: pd.DataFrame  # static item features (genres, year)
+    items: pd.DataFrame  # static item features (genres)
     target_users: list[int]  # users to recommend for
 
 
@@ -72,8 +72,6 @@ def temporal_split(ml: MovieLens, quantile: float = 0.8) -> tuple[TrainSet, Eval
         TrainSet(ratings=train_data, users=ml.users, items=ml.items, target_users=test_users),
         EvalSet(relevant=liked),
     )
-
-    # the code from main.py:12-24, moved here unchanged
 
 
 def load_movielens() -> MovieLens:
