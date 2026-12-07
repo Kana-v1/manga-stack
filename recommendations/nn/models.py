@@ -3,7 +3,6 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
-import scipy.sparse as sp
 from tqdm import tqdm
 import pandas as pd
 
@@ -23,7 +22,6 @@ class TwoTower(nn.Module):
     embedding_dim: int
     hidden_dims: list[int]
     dropout: float
-    batch_size: int
 
     item_embeddings: nn.ModuleDict
     user_embeddings: nn.ModuleDict
@@ -31,26 +29,25 @@ class TwoTower(nn.Module):
     users_tower: nn.Sequential
     items_tower: nn.Sequential
 
-    def __init__(self, embedding_dim: int = 64, hidden_dims: list[int] = [128, 64], dropout: float = 0.2, batch_size: int = 1024):
+    def __init__(self, embedding_dim: int = 64, hidden_dims: list[int] = [128, 64], dropout: float = 0.2):
         super(TwoTower, self).__init__()
 
         self.embedding_dim = embedding_dim
         self.hidden_dims = hidden_dims
         self.dropout = dropout
-        self.batch_size = batch_size
         self.item_embeddings = nn.ModuleDict()
         self.user_embeddings = nn.ModuleDict()
-        
+
     def forward(
         self,
-        u_gender: torch.Tensor,  # (batch_size,)
-        u_age: torch.Tensor,
-        u_occupation: torch.Tensor,
-        u_zip: torch.Tensor,
-        u_idx: torch.Tensor,
-        i_genres: torch.Tensor,
-        i_decades: torch.Tensor,
-        i_idx: torch.Tensor,
+        u_gender: torch.FloatTensor,  # (batch_size,)
+        u_age: torch.LongTensor,
+        u_occupation: torch.LongTensor,
+        u_zip: torch.LongTensor,
+        u_idx: torch.LongTensor,
+        i_genres: torch.FloatTensor,
+        i_decades: torch.LongTensor,
+        i_idx: torch.LongTensor,
     ) -> torch.Tensor:
         user_vector = self._encode_users(u_gender, u_age, u_occupation, u_zip, u_idx)
         item_vector = self._encode_items(i_genres, i_decades, i_idx)
@@ -72,24 +69,11 @@ class TwoTower(nn.Module):
         """
         Train model
 
-        train_matrix: User-item interaction matrix
         negative_ratio : Negative samples per positive sample
         """
         self._build_towers(train_set.users, train_set.items)
 
-        device = torch.device("cuda" if use_gpu and torch.cuda.is_available() else "cpu")
-
-        train_data = train_set.ratings
-
-        user_num = train_data["user_id"].max() + 1
-        item_num = train_data["item_id"].max() + 1
-
-        train_matrix = sp.dok_matrix((user_num, item_num), dtype=np.float32)
-        for _, user, item, rating in train_data[["user_id", "item_id", "rating"]].itertuples():
-            train_matrix[user, item] = rating
-
-        # Convert to COO format for efficient sampling
-        interactions = train_matrix.tocoo()
+        data = DataSet(train_set, negative_ratio=negative_ratio)
 
     def _build_towers(self, user_features: pd.DataFrame, item_features: pd.DataFrame):
         """
@@ -204,3 +188,73 @@ class TwoTower(nn.Module):
         item_input = torch.cat([decade_emb, genre_emb, idem_idx_emb], dim=1)
 
         return self.items_tower(item_input)
+
+
+class DataSet(torch.utils.data.Dataset):
+    negative_ratio: int
+
+    n_users: int
+    n_items: int
+
+    user_features: dict[str, torch.Tensor]
+    item_features: dict[str, torch.Tensor]
+
+    positive_samples: list[tuple[int, int]]  # [(user_idx, item_idx)]
+
+    user_items: dict
+
+    def __init__(self, train_set: dataset.TrainSet, negative_ratio: int = 4):
+        self.negative_ratio = negative_ratio
+        self.n_users = len(train_set.users)
+        self.n_items = len(train_set.items)
+
+        # prepare positive sampling
+        liked = train_set.ratings[train_set.ratings["rating"] >= 4]  # only ratings 4+ are counter as liked
+        # convert id to row number (idx)
+        user_idxs = train_set.users.index.get_indexer(pd.Index(liked["user_id"]))
+        item_idxs = train_set.items.index.get_indexer(pd.Index(liked["item_id"]))
+
+        self.positive_samples = list(zip(user_idxs.tolist(), item_idxs.tolist()))
+
+        # prepare negative sampling lookup
+        self.user_items = dict()
+        for user_idx, item_idx in self.positive_samples:
+            if user_idx not in self.user_items:
+                self.user_items[user_idx] = set()
+            self.user_items[user_idx].add(item_idx)
+
+        self._prepare_item_features(train_set.items)
+        self._prepare_user_features(train_set.users)
+
+    def _prepare_item_features(self, item_features_df: pd.DataFrame) -> None:
+        """
+        Convert item features to tensor format
+        """
+
+        decades = item_features_df["decade"].values
+
+        genre_cols = item_features_df.columns.drop("decade")
+        genres = item_features_df[genre_cols].to_numpy()  # (n_items, n_genres) array of 0/1
+
+        self.item_features = {
+            "decade": torch.as_tensor(decades, dtype=torch.long),
+            "genre": torch.as_tensor(genres, dtype=torch.float),
+        }
+
+    def _prepare_user_features(self, user_features_df: pd.DataFrame) -> None:
+        """
+        Convert user features to tensor format
+        """
+
+        feature_cols = {
+            "gender": torch.float,
+            "age": torch.long,
+            "occupation": torch.long,
+            "zip_region": torch.long,
+        }
+
+        self.user_features = dict()
+
+        for feature_col, tensor_type in feature_cols.items():
+            features = user_features_df[feature_col].values
+            self.user_features[feature_col] = torch.as_tensor(features, dtype=tensor_type)

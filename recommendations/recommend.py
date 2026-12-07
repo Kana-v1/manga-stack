@@ -3,7 +3,7 @@ import numpy as np
 from scipy.sparse import dok_matrix
 import dataset
 from copy import deepcopy
-import re
+from nn.models import TwoTower
 
 
 def baseline(data: dataset.TrainSet) -> pd.DataFrame:
@@ -577,7 +577,7 @@ def als(data: dataset.TrainSet, num_factors: int = 16, alpha: int = 15, epsilon:
 
 def nfc(data: dataset.TrainSet) -> pd.DataFrame:
     model = NFC(data)
-    model._prepare_data()
+    model.train()
     return _empty_prediction()
 
 
@@ -594,11 +594,9 @@ class NFC:
         self.negative_ratio = negative_ratio
         pass
 
-    def _prepare_data(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+    def _prepare_data(self) -> None:
         """
         Encode the static user and item attributes as model inputs.
-
-        Returns (item_features, user_features):
 
         item_features - one row per film, index item_id
             <genre>      0/1, one column per genre ("Action" .. "Western"); a film can have several
@@ -630,9 +628,17 @@ class NFC:
         )
         user_features.index = users["user_id"]
 
-        return item_features, user_features
+        self.data = dataset.TrainSet(
+            users=user_features,
+            ratings=self.data.ratings,
+            items=item_features,
+            target_users=self.data.target_users,
+        )
 
     def train(self) -> None:
+        model = TwoTower()
+        self._prepare_data()
+        model.train_nn(self.data)
         return
 
     def recommend(self) -> pd.DataFrame:
