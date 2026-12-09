@@ -58,6 +58,28 @@ class TwoTower(nn.Module):
         scores = (user_vector * item_vector).sum(dim=1)  # (B,)
 
         return scores
+    
+    def save(
+        self,
+        n_epochs: int = 10,
+        batch_size: int = 1024,
+        lr: float = 0.001,
+        negative_ratio: int = 4,)->None:
+        """
+        Save weights
+        """
+        
+        filepath = f"nn/weights/2t_{n_epochs}_{batch_size}_{lr}_{negative_ratio}"
+        
+        torch.save({
+            'model_state_dict': self.state_dict(),
+            'model_config': {
+                'embeddings_dim': self.embedding_dim,
+                'n_users': len(self.user_embeddings),
+                'n_items': len(self.item_embeddings)
+            }
+        }, filepath)
+        
 
     def train_nn(
         self,
@@ -67,15 +89,114 @@ class TwoTower(nn.Module):
         lr: float = 0.001,
         negative_ratio: int = 4,
         use_gpu: bool = True,
-    ):
+    ) -> dict[str, list[float]]:
         """
         Train model
 
         negative_ratio : Negative samples per positive sample
+        
+        Returns:
+        history - train_loss history
         """
         self._build_towers(train_set.users, train_set.items)
 
         data = DataSet(train_set, negative_ratio=negative_ratio)
+        
+        device = torch.device('cuda' if use_gpu and torch.cuda.is_available() else 'cpu')
+        print(f"\nUsing device: {device}")
+        
+        dataloader = torch.utils.data.DataLoader(
+            dataset=data,
+            batch_size=batch_size,
+            shuffle=True,
+            drop_last=True
+        )
+        
+        self.to(device)
+        model = self
+        
+        n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        print(f"  Model parameters: {n_params:,}\n")
+        
+        criterion = nn.BCEWithLogitsLoss()
+        optimizer = optim.Adam(model.parameters(), lr=lr, weight_decay=1e-5)
+        
+        print("Training...")
+        history:dict[str, list[float]] = {'train_loss': []}
+        
+        best_loss = float('inf')
+        patience_counter = 0
+        early_stopping_patience = 5  # Stop if no improvement for 5 epochs
+        
+        for epoch in range(n_epochs):
+            model.train()
+            epoch_loss = 0.0
+            
+            progress_bar = tqdm(dataloader, desc=f'Epoch {epoch+1}/{n_epochs}')
+            
+            for batch in progress_bar:
+                u_gender, u_age, u_occupation, u_zip, u_idxs, i_genres, i_decades, i_idxs, labels = batch
+                u_gender = u_gender.to(device)
+                u_age = u_age.to(device)
+                u_occupation = u_occupation.to(device)
+                u_zip = u_zip.to(device)
+                u_idxs = u_idxs.to(device)
+                i_genres = i_genres.to(device)
+                i_decades = i_decades.to(device)
+                i_idxs = i_idxs.to(device)
+                labels = labels.float().to(device) # Convert to float32
+                
+                # forward pass
+                predictions = model(
+                    u_gender,
+                    u_age,
+                    u_occupation,
+                    u_zip,
+                    u_idxs,
+                    i_genres,
+                    i_decades,
+                    i_idxs,
+                )
+                
+                # compute loss
+                loss = criterion(predictions, labels)
+                
+                # backward pass
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+                
+                # track loss
+                epoch_loss += loss.item()
+                
+                # update progress bar
+                progress_bar.set_postfix({'loss':loss.item()})
+                
+                
+            avg_loss = epoch_loss / len(dataloader)
+            history['train_loss'].append(avg_loss)
+            
+            print(f"epoch {epoch + 1} / {n_epochs} - Loss: {avg_loss:.4f}\n")
+            
+            # early stop
+            if avg_loss < best_loss - 0.001:
+                best_loss = avg_loss
+                patience_counter = 0
+            else:
+                patience_counter += 1
+                
+            if patience_counter >= early_stopping_patience:
+                print(f"early stopping triggered at epoch {epoch+1}")
+                print(f"no improvement for {early_stopping_patience} epochs\n")
+                print(f"best loss: {best_loss:.4f}\n")
+                break
+            
+        print ("TRAINING COMPLETE")
+        
+        model.save(n_epochs, batch_size, lr, negative_ratio)
+        
+        return history
+        
 
     def _build_towers(self, user_features: pd.DataFrame, item_features: pd.DataFrame):
         """
@@ -239,8 +360,8 @@ class DataSet(torch.utils.data.Dataset):
         genres = item_features_df[genre_cols].to_numpy()  # (n_items, n_genres) array of 0/1
 
         self.item_features = {
-            "decade": torch.as_tensor(decades, dtype=torch.long),
-            "genre": torch.as_tensor(genres, dtype=torch.float),
+            "decade": torch.tensor(decades, dtype=torch.long),
+            "genre": torch.tensor(genres, dtype=torch.float),
         }
 
     def _prepare_user_features(self, user_features_df: pd.DataFrame) -> None:
@@ -259,7 +380,7 @@ class DataSet(torch.utils.data.Dataset):
 
         for feature_col, tensor_type in feature_cols.items():
             features = user_features_df[feature_col].values
-            self.user_features[feature_col] = torch.as_tensor(features, dtype=tensor_type)
+            self.user_features[feature_col] = torch.tensor(features, dtype=tensor_type)
 
     def __len__(self):
         return len(self.positive_samples) * (1 + self.negative_ratio)

@@ -638,7 +638,10 @@ class NFC:
     def train(self) -> None:
         model = TwoTower()
         self._prepare_data()
-        model.train_nn(self.data)
+        model.train_nn(
+            self.data,
+            n_epochs=1,
+            )
         return
 
     def recommend(self) -> pd.DataFrame:
