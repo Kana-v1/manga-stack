@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -14,9 +16,9 @@ class TwoTower(nn.Module):
     Two-Tower neural collaborative filtering model.
 
     Architecture:
-    - User Tower: Embedding + Features → MLP → user_vector
-    - Item Tower: Embedding + Features → MLP → item_vector
-    - Score = user_vector · item_vector → sigmoid → probability
+    - User Tower: Embedding + Features -> MLP -> user_vector
+    - Item Tower: Embedding + Features -> MLP -> item_vector
+    - Score = user_vector · item_vector -> sigmoid -> probability
     """
 
     embedding_dim: int
@@ -40,14 +42,14 @@ class TwoTower(nn.Module):
 
     def forward(
         self,
-        u_gender: torch.FloatTensor,  # (batch_size,)
-        u_age: torch.LongTensor,
-        u_occupation: torch.LongTensor,
-        u_zip: torch.LongTensor,
-        u_idx: torch.LongTensor,
-        i_genres: torch.FloatTensor,
-        i_decades: torch.LongTensor,
-        i_idx: torch.LongTensor,
+        u_gender: torch.Tensor,  # (batch_size,)
+        u_age: torch.Tensor,
+        u_occupation: torch.Tensor,
+        u_zip: torch.Tensor,
+        u_idx: torch.Tensor,
+        i_genres: torch.Tensor,
+        i_decades: torch.Tensor,
+        i_idx: torch.Tensor,
     ) -> torch.Tensor:
         user_vector = self._encode_users(u_gender, u_age, u_occupation, u_zip, u_idx)
         item_vector = self._encode_items(i_genres, i_decades, i_idx)
@@ -216,7 +218,7 @@ class DataSet(torch.utils.data.Dataset):
 
         self.positive_samples = list(zip(user_idxs.tolist(), item_idxs.tolist()))
 
-        # prepare negative sampling lookup
+        # store items for negative sampling
         self.user_items = dict()
         for user_idx, item_idx in self.positive_samples:
             if user_idx not in self.user_items:
@@ -258,3 +260,59 @@ class DataSet(torch.utils.data.Dataset):
         for feature_col, tensor_type in feature_cols.items():
             features = user_features_df[feature_col].values
             self.user_features[feature_col] = torch.as_tensor(features, dtype=tensor_type)
+
+    def __len__(self):
+        return len(self.positive_samples) * (1 + self.negative_ratio)
+
+    def __getitem__(self, idx: int) -> tuple[
+        torch.Tensor,  # u_gender
+        torch.Tensor,  # u_age
+        torch.Tensor,  # u_occupation
+        torch.Tensor,  # u_zip
+        torch.Tensor,  # u_idx
+        torch.Tensor,  # i_genres
+        torch.Tensor,  # i_decades
+        torch.Tensor,  # i_idx
+        torch.Tensor   # label
+    ]:
+        """
+        Get a training sample
+        """
+
+        # is positive or negative sample
+        sample_idx = idx // (1 + self.negative_ratio)
+        is_positive = idx % (1 + self.negative_ratio) == 0
+
+        user_idx, item_idx = self.positive_samples[sample_idx]
+        label = 1
+
+        if not is_positive:
+            item_idx = self._sample_negative_item(user_idx)
+            label = 0
+
+        uf = self.user_features
+        itf = self.item_features
+        
+        return (
+            uf["gender"][user_idx],
+            uf["age"][user_idx], 
+            uf["occupation"][user_idx],
+            uf["zip_region"][user_idx],
+            torch.tensor(user_idx),
+            
+            itf["genre"][item_idx],  
+            itf["decade"][item_idx],
+            torch.tensor(item_idx),
+            
+            torch.tensor(label),
+        )
+
+    def _sample_negative_item(self, user_idx: int) -> int:
+        """
+        Sample a random movie that user didn't rate
+        """
+
+        while True:
+            item_idx = np.random.randint(0, self.n_items)
+            if item_idx not in self.user_items.get(user_idx, set()):
+                return item_idx
