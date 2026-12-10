@@ -3,7 +3,8 @@ import numpy as np
 from scipy.sparse import dok_matrix
 import dataset
 from copy import deepcopy
-from nn.models import TwoTower
+from nn.models import TwoTower, DataSet
+import torch
 
 
 def baseline(data: dataset.TrainSet) -> pd.DataFrame:
@@ -577,8 +578,10 @@ def als(data: dataset.TrainSet, num_factors: int = 16, alpha: int = 15, epsilon:
 
 def nfc(data: dataset.TrainSet) -> pd.DataFrame:
     model = NFC(data)
-    model.train()
-    return _empty_prediction()
+    filepath = model.train()
+    print(filepath)
+
+    return model.recommend(filepath)
 
 
 class NFC:
@@ -635,18 +638,56 @@ class NFC:
             target_users=self.data.target_users,
         )
 
-    def train(self) -> None:
+    def train(self) -> str:
         model = TwoTower()
         self._prepare_data()
         model.train_nn(
             self.data,
-            n_epochs=1,
+            n_epochs=10,
             )
-        return
+        
+        path = model.save()        
+        m2 = TwoTower.load(path, self.data)
+        print(m2.model_config)
+        
+        return path
 
-    def recommend(self) -> pd.DataFrame:
+    def recommend(self, filepath: str) -> pd.DataFrame:
         self._prepare_data()
-        return _empty_prediction()
+        model = TwoTower.load(filepath, self.data)
+        
+        dataset = DataSet(self.data, negative_ratio=0)
+        
+        dataset._prepare_user_features(self.data.users)
+        dataset._prepare_item_features(self.data.items)
+        
+        uf = dataset.user_features
+        itf = dataset.item_features
+        
+        with torch.no_grad():
+            U = model._encode_users(uf["gender"], uf["age"], uf["occupation"], uf["zip_region"], torch.arange(dataset.n_users))
+            I = model._encode_items(itf["genre"], itf["decade"], torch.arange(dataset.n_items))
+            scores = U @ I.T                                                    
+
+
+        # don't recommend items that user have seen in train
+        r = self.data.ratings
+        rows = torch.from_numpy(self.data.users.index.get_indexer(pd.Index(r["user_id"])))
+        cols = torch.from_numpy(self.data.items.index.get_indexer(pd.Index(r["item_id"])))
+        scores[rows, cols] = -torch.inf          # every train rating, of every user
+        
+        # get top k predictions
+        k = 10
+        target_pos = self.data.users.index.get_indexer(pd.Index(self.data.target_users)) # row number in scores of each target_user
+        top_scores, top_pos = torch.topk(scores[target_pos], k=k, dim=1)        # (n_target, k), sorted
+
+        item_ids = self.data.items.index.to_numpy()[top_pos.numpy()]            # positions -> item_id
+        return pd.DataFrame({
+            "user_id": np.repeat(self.data.target_users, k),
+            "item_id": item_ids.ravel(),
+            "rating": top_scores.numpy().ravel(),
+        })
+
 
 
 def _empty_prediction() -> pd.DataFrame:
