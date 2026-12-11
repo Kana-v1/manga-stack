@@ -12,14 +12,14 @@ def main():
 
 
     models = {
-        # "base_line": recommend.baseline,
-        # "ease": recommend.ease,
-        # "u2u": recommend.user2user_CF,
-        # "i2i": recommend.item2item_CF,
-        # "als": recommend.als,
+        "base_line": recommend.baseline,
+        "ease": recommend.ease,
+        "u2u": recommend.user2user_CF,
+        "i2i": recommend.item2item_CF,
+        "als": recommend.als,
         "nfc": recommend.nfc,
     }
-    
+
     measures = list()
 
     # TODO: we shuold probably apply bm25 before these models
@@ -38,6 +38,14 @@ def main():
 
     table = pd.concat(measures)
     print(table.to_string())
+    
+    #               hit_rate@10 coverage@10   ndcg@10
+    # base_line    0.632799    0.037411  0.214495
+    # ease         0.671123    0.255871  0.221997
+    # u2u          0.547237    0.151283  0.153859
+    # i2i           0.51426    0.352813  0.141590
+    # als          0.705882    0.096942  0.274672
+    # nfc          0.688057    0.146641  0.266162
 
 
 def try_als() -> list[Callable[[dataset.TrainSet], pd.DataFrame]]:

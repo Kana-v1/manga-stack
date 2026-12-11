@@ -595,6 +595,7 @@ class NFC:
     def __init__(self, data: dataset.TrainSet, negative_ratio: int = 4) -> None:
         self.data = deepcopy(data)
         self.negative_ratio = negative_ratio
+        self._prepare_data()
         pass
 
     def _prepare_data(self) -> None:
@@ -639,21 +640,28 @@ class NFC:
         )
 
     def train(self) -> str:
-        model = TwoTower()
-        self._prepare_data()
-        model.train_nn(
-            self.data,
-            n_epochs=10,
-            )
+        # model = TwoTower(
+        #     embedding_dim=128,
+        #     hidden_dims=[128, 64],
+        #     dropout=0.25,
+        # )
         
-        path = model.save()        
-        m2 = TwoTower.load(path, self.data)
-        print(m2.model_config)
+        # model.train_nn(
+        #     self.data,
+        #     n_epochs=10,
+        #     lr=0.0015,
+        #     negative_ratio=8,
+        #     )
+        # path = model.save()  
+        
+        # get pretrained model
+        path = './nn/weights/2t_embedding_dim=32_hidden_dims=[64,32]_dropout=0.2_n_epochs=10_batch_size=1024_lr=0.0015_negative_ratio=6.pt'      
+        model = TwoTower.load(path, self.data)
+        print(model.model_config)
         
         return path
 
     def recommend(self, filepath: str) -> pd.DataFrame:
-        self._prepare_data()
         model = TwoTower.load(filepath, self.data)
         
         dataset = DataSet(self.data, negative_ratio=0)
