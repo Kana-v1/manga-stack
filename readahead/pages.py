@@ -6,14 +6,18 @@ SKIP_WIDTH wide or wider is not upscaled. An upscaled page gets a JPEG comment (
 page is upscaled twice.
 """
 
+import functools
 import os
-from typing import cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import numpy.typing as npt
-import torch
 from PIL import Image
-from spandrel import ImageModelDescriptor, ModelLoader
+
+if TYPE_CHECKING:  # for the type checker only: PyTorch is imported where the model is used
+    import torch
+    from spandrel import ImageModelDescriptor
 
 import ads
 from config import JPEG_QUALITY, MODEL_PATH, SKIP_WIDTH
@@ -26,15 +30,31 @@ Image.MAX_IMAGE_PIXELS = 400_000_000  # webtoon strips are tall, and the files a
 
 type Pixels = npt.NDArray[np.uint8]  # an image as rows x columns x 3 colour bytes (red, green, blue)
 
-loaded = ModelLoader().load_from_file(MODEL_PATH)
-if not isinstance(loaded, ImageModelDescriptor):  # not an inpainting model, which needs a mask
-    raise SystemExit(f"{MODEL_PATH} is not an image-to-image model")
-model: ImageModelDescriptor[torch.nn.Module] = loaded
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-dtype = torch.float16 if device.type == "cuda" and model.supports_half else torch.float32
-model.to(device).eval()
-if dtype == torch.float16:
-    model.half()
+
+@dataclass(frozen=True)
+class Upscaler:
+    model: "ImageModelDescriptor[torch.nn.Module]"
+    device: "torch.device"
+    dtype: "torch.dtype"
+
+
+@functools.cache
+def upscaler() -> Upscaler:
+    """The model, loaded on the GPU at the first call. Only a job process calls this (jobs.py):
+    the service itself never imports PyTorch, so it stays small between jobs."""
+    import torch
+    from spandrel import ImageModelDescriptor, ModelLoader
+
+    loaded = ModelLoader().load_from_file(MODEL_PATH)
+    if not isinstance(loaded, ImageModelDescriptor):  # not an inpainting model, which needs a mask
+        raise SystemExit(f"{MODEL_PATH} is not an image-to-image model")
+    model: ImageModelDescriptor[torch.nn.Module] = loaded
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dtype = torch.float16 if device.type == "cuda" and model.supports_half else torch.float32
+    model.to(device).eval()
+    if dtype == torch.float16:
+        model.half()
+    return Upscaler(model, device, dtype)
 
 
 # ---------------------------------------------------------------- which pages are upscaled
@@ -146,7 +166,7 @@ def upscale_rgb(rgb: Pixels) -> Pixels:
     """
     height, width, _ = rgb.shape
     band = max(64, BAND_PIXELS // width)  # rows per band
-    scale: int = model.scale  # 2 for a 2x model
+    scale: int = upscaler().model.scale  # 2 for a 2x model
     parts: list[Pixels] = []
     for y in range(0, height, band):
         top, bottom = max(0, y - OVERLAP), min(height, y + band + OVERLAP)  # the band and its overlap
@@ -159,17 +179,20 @@ def upscale_rgb(rgb: Pixels) -> Pixels:
 
 def run_model(rgb: Pixels) -> Pixels:
     """One pass of the model over an HxWx3 uint8 array."""
+    import torch
+
+    up = upscaler()
     # 1. The pixels to the GPU, in the layout and unit that the model takes.
-    t = torch.from_numpy(np.ascontiguousarray(rgb)).to(device)  # a tensor in GPU memory
+    t = torch.from_numpy(np.ascontiguousarray(rgb)).to(up.device)  # a tensor in GPU memory
     t = t.permute(2, 0, 1)  # H x W x 3 (a pixel's 3 colours together) -> 3 x H x W (3 colour planes)
     t = t.unsqueeze(0)  # -> 1 x 3 x H x W: a batch of 1 image
-    t = t.to(dtype).div_(255)  # bytes 0..255 -> numbers 0..1 (fp16)
+    t = t.to(up.dtype).div_(255)  # bytes 0..255 -> numbers 0..1 (fp16)
 
     # Steps 2 and 3 are in inference_mode: no record for training, which saves memory and time.
     # PyTorch lets a tensor made in this mode change in place (clamp_, mul_) only in this mode.
     with torch.inference_mode():
         # 2. The model.
-        out = model(t)  # 1 x 3 x 2H x 2W, numbers about 0..1
+        out = up.model(t)  # 1 x 3 x 2H x 2W, numbers about 0..1
         # 3. Back to bytes. The model can give a little below 0 or above 1: clamp_ cuts that
         #    off. Then 0..1 -> 0..255, rounded to whole numbers. (A name with _ changes the
         #    tensor in place.)

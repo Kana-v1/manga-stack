@@ -6,14 +6,26 @@ restarts. A chapter is recorded before its download starts. It is forgotten when
 gone.
 """
 
+import contextlib
+import fcntl
 import json
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 
 from config import DOWNLOAD_RECORD_FILE
 
-lock = threading.Lock()  # the jobs and the cleanup change the file from different threads
+thread_lock = threading.Lock()  # the cleanup and the jobs change the file from different threads
+
+
+@contextlib.contextmanager
+def lock() -> Generator[None]:
+    """One change of the file at a time, across threads and processes: the jobs run in processes
+    of their own (job_process.py), and the cleanup in the service."""
+    os.makedirs(os.path.dirname(DOWNLOAD_RECORD_FILE), exist_ok=True)
+    with thread_lock, open(DOWNLOAD_RECORD_FILE + ".lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # released when the file closes
+        yield
 
 
 def load() -> set[int]:
@@ -26,13 +38,13 @@ def load() -> set[int]:
 
 
 def add(chapter_id: int) -> None:
-    with lock:
+    with lock():
         save(load() | {chapter_id})
 
 
 def keep_only(keep: Callable[[int], bool]) -> set[int]:
     """Forget each chapter for which keep(chapter_id) is false. Returns the forgotten chapters."""
-    with lock:
+    with lock():
         chapters_ids = load()
         gone = {cid for cid in chapters_ids if not keep(cid)}
         if gone:

@@ -35,8 +35,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
-import torch
-import torchvision
 from PIL import Image
 
 import ads
@@ -44,7 +42,7 @@ import suwayomi
 from config import OCR_DETECTOR, OCR_DIR, OCR_READER
 from datatypes import Chapter, ChapterText, Region, TextPage
 
-if TYPE_CHECKING:  # for the type checker only: load() imports transformers when it is needed
+if TYPE_CHECKING:  # for the type checker only: the functions import these when they need them
     import transformers
 
 log = logging.getLogger("readahead")
@@ -60,7 +58,6 @@ type Box = tuple[float, float, float, float]  # left, top, right, bottom, in pix
 # The reader sometimes returns Cyrillic or Greek letters that look like Latin ones (a Cyrillic
 # "ОК" for "OK"). A dictionary or a translator then cannot find the copied text.
 LOOKALIKES = str.maketrans("АВЕКМНОРСТХаеорсухІіЈјΑΒΕΖΗΙΚΜΝΟΡΤΥΧ", "ABEKMHOPCTXaeopcyxIiJjABEZHIKMNOPTYX")
-device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 @dataclass
@@ -71,6 +68,7 @@ class Models:
     detector: "transformers.RTDetrV2ForObjectDetection"  # finds where the text is on a page
     reader_input: "transformers.PaddleOCRVLProcessor"
     reader: "transformers.PaddleOCRVLForConditionalGeneration"  # reads the text in one region
+    device: str  # "cuda" or "cpu"
 
 
 models: Models | None = None  # None until load(), and again after unload()
@@ -83,7 +81,12 @@ def load() -> Models:
     if models:
         return models
 
-    import transformers  # slow to import, so it is imported only when text is read
+    # PyTorch and transformers are slow to import and large in memory. Only a job process
+    # (job_process.py) reads text, so the service never imports them.
+    import torch
+    import transformers
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
 
     transformers.logging.set_verbosity_error()
     transformers.logging.disable_progress_bar()
@@ -110,6 +113,7 @@ def load() -> Models:
         )
         .to(device)  # type: ignore[arg-type]
         .eval(),
+        device=device,
     )
 
     return models
@@ -122,6 +126,8 @@ def unload() -> None:
         return
     models = None
     gc.collect()
+    import torch
+
     torch.cuda.empty_cache()
 
 
@@ -282,6 +288,9 @@ def detect(img: Image.Image, m: Models) -> list[tuple[Box, TextKind]]:
 
     # 3. Keep one box when two tiles found the same region. Of two boxes that overlap by more
     # than half (intersection over union > 0.5), keep only the more confident one.
+    import torch
+    import torchvision
+
     boxes = torch.tensor([b for b, _, _ in found])
     scores = torch.tensor([s for _, s, _ in found])
     keep = torchvision.ops.nms(boxes, scores, 0.5)  # the indexes of the boxes to keep
@@ -303,7 +312,9 @@ def detect_tile(
     kind). The tile starts `top` rows down the page. A region that the top or bottom edge of the
     tile cuts is left out, unless that edge is also the edge of the page. The next tile has that
     region whole."""
-    inputs = m.detector_input(images=tile, return_tensors="pt").to(device)
+    import torch
+
+    inputs = m.detector_input(images=tile, return_tensors="pt").to(m.device)
     with torch.inference_mode():
         out = m.detector(**inputs)
     res = m.detector_input.post_process_object_detection(
@@ -328,6 +339,8 @@ def read(crop: Image.Image, m: Models) -> str:
     With do_sample=False it always picks the most likely token, so the same crop always gives
     the same text.
     """
+    import torch
+
     processor = m.reader_input  # turns image + prompt into the model's input tensors
     content = [{"type": "image", "image": crop}, {"type": "text", "text": "OCR:"}]
     message = {"role": "user", "content": content}
@@ -344,7 +357,7 @@ def read(crop: Image.Image, m: Models) -> str:
             return_dict=True,
             return_tensors="pt",
         ),
-    ).to(device)
+    ).to(m.device)
     with torch.inference_mode():
         out = cast(
             torch.Tensor,
