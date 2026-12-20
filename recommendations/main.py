@@ -29,10 +29,11 @@ def main():
             metrics.measure(
                 predictions=prediction,
                 true_values=evaluation.relevant,
-                all_values=train.ratings['item_id'],
+                all_values=train.ratings,
                 name=name,
                 metrics=None,
                 covered_items=train.ratings['item_id'],
+                all_items=train.items
             )
         )
 

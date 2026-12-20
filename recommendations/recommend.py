@@ -578,8 +578,9 @@ def als(data: dataset.TrainSet, num_factors: int = 16, alpha: int = 15, epsilon:
 
 def nfc(data: dataset.TrainSet) -> pd.DataFrame:
     model = NFC(data)
-    filepath = model.train()
-    print(filepath)
+    # filepath = model.train()
+    # print(filepath)
+    filepath = './nn/weights/2t_embedding_dim=32_hidden_dims=[64,32]_dropout=0.2_n_epochs=10_batch_size=1024_lr=0.0015_negative_ratio=6.pt'
 
     return model.recommend(filepath)
 

@@ -1,15 +1,17 @@
 import pandas as pd
 from copy import deepcopy
 import numpy as np
+import collections
 
 
 def measure(
     predictions: pd.DataFrame,
     true_values: pd.DataFrame,
-    all_values: pd.Series,
+    all_values: pd.DataFrame,  # ratings: user_id, item_id, rating, timestamp (seconds since 1970), watch_time_frac
     name: str,
     metrics: pd.DataFrame | None,
     covered_items: pd.Series | None,
+    all_items: pd.DataFrame,  # items data: item_id, genres, title
 ) -> pd.DataFrame:
     ks = [
         # 3,
@@ -35,7 +37,12 @@ def measure(
         )[0]
 
         if covered_items is not None:
-            metrics.loc[name, f"coverage@{k}"] = _coverage(predictions, k, all_values)
+            metrics.loc[name, f"coverage@{k}"] = _coverage(predictions, k, all_values["item_id"])
+
+        for metric, value in _diversity(predictions, k, all_items[["item_id", "genres"]].drop_duplicates()).items():
+            metrics.loc[name, f"diversity.{metric}@{k}"] = value
+
+        metrics.loc[name, f"inequality@{k}"] = _inqeality(predictions, k, all_items)
 
     return metrics
 
@@ -102,6 +109,99 @@ def _user_ndcg(row: pd.Series, k: int) -> float:
     idcg = sum(1 / np.log2(i + 2) for i in range(min(len(gt), k)))
 
     return dcg / idcg
+
+
+def _diversity(predictions: pd.DataFrame, k: int, all_items: pd.DataFrame) -> dict:
+    """
+    Calculate diversity metrics for a set of recommendations.
+    Diversity measures by how many different categories appear in the recommendations.
+    Higher diversity = more varied results
+
+    'predictions' contains
+        a list of user ids ``user_id`` and
+        a list of item ids ``item_id`` and
+        a list or ratings ``rating``
+    'all_items' contains
+        a list of item genres ``genre``
+        a list of item ids ``item_id``
+    """
+
+    print(all_items)
+    film_to_genre = dict(
+        zip(
+            all_items["item_id"],
+            all_items["genres"],
+        )
+    )
+
+    n_possible_genres = len(set(all_items["genres"].str.split("|").explode()))
+
+    diversity_scores = []
+    genre_counts = []
+    all_genres = []
+
+    predictions = _leave_top_k(predictions, k, "user_id", "rating")
+
+    for user_id, item_ids in predictions.groupby("user_id")["item_id"]:
+        genres = [film_to_genre.get(item_id, "Unknown") for item_id in item_ids]  # 'Action|Crime|Drama', 'Film-Noir|Thriller', ...
+        user_genres = "|".join(genres).split("|")
+
+        unique_genres = set(user_genres)
+        genre_counts.append(len(unique_genres))
+        all_genres.extend(user_genres)
+
+        diversity_scores.append(len(unique_genres) / n_possible_genres)
+
+    avg_diversity = np.mean(diversity_scores)
+    avg_genres = np.mean(genre_counts)
+
+    return {
+        "score": avg_diversity,
+        "n_avg_genres": avg_genres,
+        # 'genres_distribution': collections.Counter(all_genres),
+        # 'diversity_scores_per_user': diversity_scores,
+    }
+
+
+def _inqeality(predictions: pd.DataFrame, k: int, all_items: pd.DataFrame) -> float:
+    """
+    Calculate Gini coef to measure exposure inequality
+
+    - 0.0: Every item gets equal exposure
+    - 0.3-0.4: Acceptable inequality (natural popularity differences)
+    - 0.5-0.6: Concerning inequality
+    - 0.7+: Severe inequality (most items get no exposure)
+    """
+
+    def measure_item_exposure(predictions: pd.DataFrame, k: int, all_items: pd.DataFrame) -> np.ndarray:
+        """
+        Measure how often each item appears in recommendations
+        """
+
+        top_k = _leave_top_k(predictions, k, "user_id", "rating")
+        items_ids = top_k["item_id"]
+        counts = items_ids.value_counts()  # index: item id. value: how many times each item was recommended
+        counts = counts.reindex(all_items["item_id"].unique(), fill_value=0).to_numpy()  # add 0s for items that were not recommended
+
+        return np.sort(counts)
+
+    exposure_counts = measure_item_exposure(predictions, k, all_items)
+
+    if exposure_counts.sum() == 0:
+        return 1
+
+    # remove zeros for calculation (or they dominate
+    # p.s. they might be included to penalize for not including items more heavily
+    exposure_counts = exposure_counts[exposure_counts > 0]
+
+    n = len(exposure_counts)
+    idxs = np.arange(1, n + 1)
+
+    # gini formula (simplified):
+    # G = 2 * sum(i * x_i) / (n * sum(X)) - (n + 1) / n
+    gini = 2 * np.sum(idxs * exposure_counts) / (n * np.sum(exposure_counts)) - (n + 1) / n
+
+    return float(gini)
 
 
 def _coverage(predictions: pd.DataFrame, k: int, all_items: pd.Series) -> float:
