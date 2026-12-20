@@ -46,6 +46,14 @@ AHEAD = int(CONFIG["UPSCALE_AHEAD"])
 # Minutes between passes. 0 stops the scheduled passes.
 INTERVAL_MINUTES = int(CONFIG["READAHEAD_INTERVAL_MINUTES"])
 
+# Follow mode (follow.py): every FOLLOW_INTERVAL_SECONDS (0 stops it), each title with a chapter
+# opened in the last FOLLOW_WINDOW_MINUTES gets its next FOLLOW_AHEAD unread chapters upscaled.
+# Readahead's downloads of a title outside the library go when it is not read for FOLLOW_KEEP_DAYS.
+FOLLOW_INTERVAL_SECONDS = int(CONFIG["FOLLOW_INTERVAL_SECONDS"])
+FOLLOW_WINDOW_MINUTES = int(CONFIG["FOLLOW_WINDOW_MINUTES"])
+FOLLOW_AHEAD = int(CONFIG["FOLLOW_AHEAD"])
+FOLLOW_KEEP_DAYS = int(CONFIG["FOLLOW_KEEP_DAYS"])
+
 # Text recognition (ocr.py): Hugging Face models as "repository@revision". stack.conf gives a
 # commit as the revision, so a new version of a model does not change the results by surprise.
 # OCR_DETECTOR: an RT-DETR-v2 detector with the classes that ocr.py expects (ocr.KINDS): 0 the

@@ -20,6 +20,10 @@ CHAPTER_FIELDS = (
     "id mangaId sourceOrder name chapterNumber scanlator isRead isDownloaded pageCount"
     " manga { title source { displayName } }"
 )
+MANGA_FIELDS = (
+    "id title inLibrary"
+    " chapters { nodes { id name chapterNumber sourceOrder isRead isDownloaded lastReadAt } }"
+)
 
 
 class GqlError(RuntimeError):
@@ -81,11 +85,40 @@ class LibraryAnswer(Struct):
 
 def library() -> list[LibraryManga]:
     """The library titles, each with all its chapters."""
-    query = (
-        "{ mangas(condition: {inLibrary: true}) { nodes { id title"
-        " chapters { nodes { id name chapterNumber sourceOrder isRead isDownloaded } } } } }"
-    )
+    query = f"{{ mangas(condition: {{inLibrary: true}}) {{ nodes {{ {MANGA_FIELDS} }} }} }}"
     return LibraryAnswer.model_validate(gql(query)).mangas.nodes
+
+
+def mangas(manga_ids: list[int]) -> list[LibraryManga]:
+    """These titles, in the library or not, each with all its chapters."""
+    if not manga_ids:
+        return []
+    query = f"query($ids: [Int!]) {{ mangas(filter: {{id: {{in: $ids}}}}) {{ nodes {{ {MANGA_FIELDS} }} }} }}"
+    return LibraryAnswer.model_validate(gql(query, {"ids": manga_ids})).mangas.nodes
+
+
+class MangaId(Struct):
+    manga_id: int
+
+
+class MangaIdsAnswer(Struct):
+    chapters: Nodes[MangaId]
+
+
+def recently_read(since: int) -> set[int]:
+    """The titles, in the library or not, with a chapter opened after `since` (seconds since 1970)."""
+    query = "query($since: LongString!) { chapters(filter: {lastReadAt: {greaterThan: $since}}) { nodes { mangaId } } }"
+    answer = MangaIdsAnswer.model_validate(gql(query, {"since": str(since)}))
+    return {c.manga_id for c in answer.chapters.nodes}
+
+
+def titles_of(chapter_ids: set[int]) -> set[int]:
+    """The titles that these chapters belong to."""
+    if not chapter_ids:
+        return set()
+    query = "query($ids: [Int!]) { chapters(filter: {id: {in: $ids}}) { nodes { mangaId } } }"
+    answer = MangaIdsAnswer.model_validate(gql(query, {"ids": sorted(chapter_ids)}))
+    return {c.manga_id for c in answer.chapters.nodes}
 
 
 class Timestamp(Struct):

@@ -74,11 +74,17 @@ class LibraryChapter(Struct):
     source_order: int  # its place in the title: 1 for the first chapter (see Chapter)
     is_read: bool
     is_downloaded: bool
+    # When it was last opened, in seconds since 1970. 0 when never opened. Marking a chapter read
+    # by hand sets it too.
+    last_read_at: int
 
 
 class LibraryManga(Struct):
+    """A title with all its chapters. Follow mode (follow.py) also plans titles outside the library."""
+
     id: int
     title: str
+    in_library: bool
     chapters: Nodes[LibraryChapter]
 
 
