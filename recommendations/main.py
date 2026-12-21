@@ -4,6 +4,7 @@ import dataset
 
 import metrics
 import recommend
+import post_processing as postproc
 import pandas as pd
 
 
@@ -24,7 +25,13 @@ def main():
 
     # TODO: we shuold probably apply bm25 before these models
     for name, predict in models.items():
-        prediction = predict(train)
+        prediction = predict(train,k=50)
+        prediction = postproc.apply_diversity(
+            recs=prediction,
+            all_items=train.items,
+            k=10,
+        )
+        
         measures.append(
             metrics.measure(
                 predictions=prediction,
@@ -40,13 +47,22 @@ def main():
     table = pd.concat(measures)
     print(table.to_string())
     
-    #               hit_rate@10 coverage@10   ndcg@10
-    # base_line    0.632799    0.037411  0.214495
-    # ease         0.671123    0.255871  0.221997
-    # u2u          0.547237    0.151283  0.153859
-    # i2i           0.51426    0.352813  0.141590
-    # als          0.705882    0.096942  0.274672
-    # nfc          0.688057    0.146641  0.266162
+            #  hit_rate@10 coverage@10   ndcg@10 diversity.score@10 diversity.n_avg_genres@10 inequality@10
+    # base_line    0.632799    0.037411  0.214495           0.557208                 10.029746      0.763251
+    # ease         0.671123    0.255871  0.221997           0.542724                  9.769029      0.650953
+    # u2u          0.547237    0.151283  0.153859           0.502527                  9.045494      0.869784
+    # i2i           0.51426    0.352813  0.141590           0.461942                  8.314961      0.669818
+    # als          0.705882    0.096942  0.274672           0.530524                  9.549431      0.736461
+    # nfc          0.688057    0.146641  0.266162           0.533051                  9.594926      0.768791
+    
+    # === with MMR ===
+              # hit_rate@10 coverage@10   ndcg@10 diversity.score@10 diversity.n_avg_genres@10 inequality@10
+    # base_line    0.615865    0.059257  0.189750           0.813502                 14.643045      0.790617
+    # ease         0.649733    0.248225  0.205189           0.699669                 12.594051      0.671515
+    # u2u          0.520499    0.154833  0.134345           0.659327                 11.867892      0.859340
+    # i2i           0.50713    0.339432  0.131240           0.640371                 11.526684      0.684394
+    # als          0.696078     0.10213  0.260852           0.679207                 12.225722      0.755888
+    # nfc          0.688948    0.139541  0.255673           0.665938                 11.986877      0.774301
 
 
 def try_als() -> list[Callable[[dataset.TrainSet], pd.DataFrame]]:

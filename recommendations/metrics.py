@@ -126,7 +126,6 @@ def _diversity(predictions: pd.DataFrame, k: int, all_items: pd.DataFrame) -> di
         a list of item ids ``item_id``
     """
 
-    print(all_items)
     film_to_genre = dict(
         zip(
             all_items["item_id"],

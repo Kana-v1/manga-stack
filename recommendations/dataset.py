@@ -56,7 +56,7 @@ class EvalSet:  # only the metrics see this
 
 
 def temporal_split(ml: MovieLens, quantile: float = 0.8) -> tuple[TrainSet, EvalSet]:
-    time_threshold = ml.ratings["timestamp"].quantile(0.8, interpolation="nearest")
+    time_threshold = ml.ratings["timestamp"].quantile(quantile, interpolation="nearest")
 
     train_data = ml.ratings[ml.ratings["timestamp"] <= time_threshold]
     test_data = ml.ratings[ml.ratings["timestamp"] > time_threshold]

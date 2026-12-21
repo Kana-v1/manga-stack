@@ -7,7 +7,7 @@ from nn.models import TwoTower, DataSet
 import torch
 
 
-def baseline(data: dataset.TrainSet) -> pd.DataFrame:
+def baseline(data: dataset.TrainSet, k: int) -> pd.DataFrame:
     train_data = data.ratings
     target_users = data.target_users
 
@@ -19,15 +19,15 @@ def baseline(data: dataset.TrainSet) -> pd.DataFrame:
     ratings = []
 
     for i, user in enumerate(target_users):
-        unseen_popular = [item for item in popular_items if item not in seen[user]][:10]
-        users.extend([user] * 10)
+        unseen_popular = [item for item in popular_items if item not in seen[user]][:k]
+        users.extend([user] * k)
         items.extend(unseen_popular)
-        ratings.extend([1] * 10)
+        ratings.extend([1] * k)
 
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
 
-def ease(data: dataset.TrainSet) -> pd.DataFrame:
+def ease(data: dataset.TrainSet, k: int) -> pd.DataFrame:
     train_data = data.ratings
     test_users = data.target_users
 
@@ -59,9 +59,9 @@ def ease(data: dataset.TrainSet) -> pd.DataFrame:
         seen = ratings_matrix.tocsr()[test_users].toarray() > 0  # items each test user rated in train
         user_scores[seen] = -np.inf  # never recommend them: a user rates a movie only once
 
-        top_k_preds = np.argsort(user_scores, descending=True)[:, :10].tolist()
+        top_k_preds = np.argsort(user_scores, descending=True)[:, :k].tolist()
 
-        top_k_scores = np.sort(user_scores, descending=True)[:, :10]
+        top_k_scores = np.sort(user_scores, descending=True)[:, :k]
         top_k_scores = top_k_scores.tolist()
 
         return (top_k_preds, top_k_scores)
@@ -73,14 +73,14 @@ def ease(data: dataset.TrainSet) -> pd.DataFrame:
     ratings = []
 
     for i, user in enumerate(test_users):
-        users.extend([user] * 10)
+        users.extend([user] * k)
         items.extend(top_k_predictions[i])
         ratings.extend(top_k_scores[i])
 
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
 
-def user2user_CF(data: dataset.TrainSet) -> pd.DataFrame:
+def user2user_CF(data: dataset.TrainSet, k: int) -> pd.DataFrame:
     train_data = data.ratings
     test_users = data.target_users
 
@@ -216,7 +216,7 @@ def user2user_CF(data: dataset.TrainSet) -> pd.DataFrame:
         rows = R_norm.index.get_indexer(pd.Index(test_users))  # matrix row of each test user
         P = P[rows]
 
-        top_k_cols = np.argsort(P, axis=1, descending=True)[:, :10]
+        top_k_cols = np.argsort(P, axis=1, descending=True)[:, :k]
         top_k_preds = R_norm.columns.to_numpy()[top_k_cols].tolist()
         top_k_scores = np.take_along_axis(P, top_k_cols, axis=1).tolist()
 
@@ -251,14 +251,14 @@ def user2user_CF(data: dataset.TrainSet) -> pd.DataFrame:
     ratings = []
 
     for i, user in enumerate(test_users):
-        users.extend([user] * 10)
+        users.extend([user] * k)
         items.extend(top_k_predictions[i])
         ratings.extend(top_k_scores[i])
 
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
 
-def item2item_CF(data: dataset.TrainSet) -> pd.DataFrame:
+def item2item_CF(data: dataset.TrainSet, k: int) -> pd.DataFrame:
     train_data = data.ratings
     test_users = data.target_users
 
@@ -395,7 +395,7 @@ def item2item_CF(data: dataset.TrainSet) -> pd.DataFrame:
         rows = R.index.get_indexer(pd.Index(test_users))  # matrix row of each test user
         P = R_pred[rows]
 
-        top_k_cols = np.argsort(P, axis=1, descending=True)[:, :10]
+        top_k_cols = np.argsort(P, axis=1, descending=True)[:, :k]
         top_k_preds = R.columns.to_numpy()[top_k_cols].tolist()
         top_k_scores = np.take_along_axis(P, top_k_cols, axis=1).tolist()
 
@@ -430,14 +430,21 @@ def item2item_CF(data: dataset.TrainSet) -> pd.DataFrame:
     ratings = []
 
     for i, user in enumerate(test_users):
-        users.extend([user] * 10)
+        users.extend([user] * k)
         items.extend(top_k_predictions[i])
         ratings.extend(top_k_scores[i])
 
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
 
-def als(data: dataset.TrainSet, num_factors: int = 16, alpha: int = 15, epsilon: float = 10, lambd: float = 100) -> pd.DataFrame:
+def als(
+    data: dataset.TrainSet, 
+     k: int,
+     num_factors: int = 16, 
+     alpha: int = 15, 
+     epsilon: float = 10, 
+     lambd: float = 100,
+) -> pd.DataFrame:
     """
     Alternating Least Squares
 
@@ -560,7 +567,7 @@ def als(data: dataset.TrainSet, num_factors: int = 16, alpha: int = 15, epsilon:
     S = X[user_ids] @ Y.T  # scores
     S[R[user_ids] > 0] = -np.inf  # don't recommend what they've seen
 
-    top_k_cols = np.argsort(S, axis=1, descending=True)[:, :10]
+    top_k_cols = np.argsort(S, axis=1, descending=True)[:, :k]
     top_k_predictions = R_df.columns.to_numpy()[top_k_cols].tolist()
     top_k_scores = np.take_along_axis(S, top_k_cols, axis=1).tolist()
 
@@ -569,20 +576,20 @@ def als(data: dataset.TrainSet, num_factors: int = 16, alpha: int = 15, epsilon:
     ratings = []
 
     for i, user in enumerate(test_users):
-        users.extend([user] * 10)
+        users.extend([user] * k)
         items.extend(top_k_predictions[i])
         ratings.extend(top_k_scores[i])
 
     return pd.DataFrame({"user_id": users, "item_id": items, "rating": ratings})
 
 
-def nfc(data: dataset.TrainSet) -> pd.DataFrame:
+def nfc(data: dataset.TrainSet,  k: int) -> pd.DataFrame:
     model = NFC(data)
     # filepath = model.train()
     # print(filepath)
     filepath = './nn/weights/2t_embedding_dim=32_hidden_dims=[64,32]_dropout=0.2_n_epochs=10_batch_size=1024_lr=0.0015_negative_ratio=6.pt'
 
-    return model.recommend(filepath)
+    return model.recommend(filepath, k)
 
 
 class NFC:
@@ -662,7 +669,7 @@ class NFC:
         
         return path
 
-    def recommend(self, filepath: str) -> pd.DataFrame:
+    def recommend(self, filepath: str,  k: int) -> pd.DataFrame:
         model = TwoTower.load(filepath, self.data)
         
         dataset = DataSet(self.data, negative_ratio=0)
@@ -686,7 +693,6 @@ class NFC:
         scores[rows, cols] = -torch.inf          # every train rating, of every user
         
         # get top k predictions
-        k = 10
         target_pos = self.data.users.index.get_indexer(pd.Index(self.data.target_users)) # row number in scores of each target_user
         top_scores, top_pos = torch.topk(scores[target_pos], k=k, dim=1)        # (n_target, k), sorted
 
