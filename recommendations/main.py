@@ -9,15 +9,19 @@ import pandas as pd
 
 
 def main():
+    outer_k = 50 # num of items to recommend for them to be post processed and shrink to inner_k quantity
+    inner_k = 10 # num of items to actually recommend
+    
     train, evaluation = dataset.temporal_split(dataset.load_movielens())
-
+    
+    bandit = postproc.Bandit(k=outer_k)
 
     models = {
-        "base_line": recommend.baseline,
-        "ease": recommend.ease,
-        "u2u": recommend.user2user_CF,
-        "i2i": recommend.item2item_CF,
-        "als": recommend.als,
+        # "base_line": recommend.baseline,
+        # "ease": recommend.ease,
+        # "u2u": recommend.user2user_CF,
+        # "i2i": recommend.item2item_CF,
+        # "als": recommend.als,
         "nfc": recommend.nfc,
     }
 
@@ -25,11 +29,13 @@ def main():
 
     # TODO: we shuold probably apply bm25 before these models
     for name, predict in models.items():
-        prediction = predict(train,k=50)
+        prediction = predict(train,k=outer_k)
+        bandit.apply(train, train) # TODO: we should pass to the rec model 80% of train data, and to the bandit 20% of train data
+        
         prediction = postproc.apply_diversity(
             recs=prediction,
             all_items=train.items,
-            k=10,
+            k=inner_k,
         )
         
         measures.append(

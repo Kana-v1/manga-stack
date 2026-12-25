@@ -17,6 +17,8 @@ __pycache__/
 *.swp
 *~
 
+example*
+
 # Readahead: Python venv (PyTorch, ~5 GB) and downloaded models
 /readahead/.venv/
 /readahead/models/
