@@ -2,7 +2,7 @@ import io
 import os
 import urllib.request
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pandas as pd
 import numpy as np
@@ -72,6 +72,16 @@ def temporal_split(ml: MovieLens, quantile: float = 0.8) -> tuple[TrainSet, Eval
         TrainSet(ratings=train_data, users=ml.users, items=ml.items, target_users=test_users),
         EvalSet(relevant=liked),
     )
+    
+def split_train(data: TrainSet, quantile: float = 0.8) -> tuple[TrainSet, TrainSet]:
+    ratings = data.ratings
+    threshold = ratings["timestamp"].quantile(quantile, interpolation="nearest")
+    
+    older = ratings[ratings["timestamp"] <= threshold]
+    newer = ratings[ratings["timestamp"] > threshold]
+
+    return replace(data, ratings=older), replace(data, ratings=newer)  # from dataclasses import replace
+
 
 
 def load_movielens() -> MovieLens:

@@ -124,18 +124,51 @@ class Bandit:
         self,
         train_data: dataset.TrainSet,
         test_data: dataset.TrainSet,
-    ) -> None:
+    ) -> list[float]:
         arms = self._select_arms(train_data)
-        gt_probs = self._calc_true_probability(arms, test_data)
         
+        gt_probs = self._calc_true_probability(arms, test_data)
+        best_item_prob = 0
+        for prob in gt_probs.values():
+            best_item_prob = max(best_item_prob, prob)
+
         train_user_items = test_data.ratings.groupby("user_id")["item_id"].agg(set).to_dict()
-        print(self._get_reward(train_user_items, 1, 637))
+        
+        successes = dict()
+        failures = dict()
+        for item_id in arms:
+            successes[item_id] = 0
+            failures[item_id] = 0
+        
+        # run simulation loop
+        users = test_data.ratings["user_id"].unique().tolist()
+        regrets = []
+        rewards = []
+        
+        n_rounds = 10**6
+        for _ in range(n_rounds):
+            user_id = users[np.random.randint(len(users))]
+            item_id = self._select_arm(successes, failures)
+            
+            regret = best_item_prob - gt_probs[item_id]
+            reward = self._get_reward(train_user_items, item_id, user_id)
+            
+            regrets.append(regret)
+            rewards.append(reward)
+            
+            if reward == 1:
+                successes[item_id] += 1
+            else:
+                failures[item_id] += 1  
+                
+        return regrets
+            
 
     def _select_arms(self, test_data: dataset.TrainSet) -> list[int]:
         """
         Select most popular item ids as arms
         """
-        
+
         items_popularity = test_data.ratings["item_id"].value_counts()
 
         # take n_arms most popular items as arms
@@ -148,7 +181,9 @@ class Bandit:
     ) -> dict:
         """
         Calculate true (so the one that bandit is not aware of) item interaction probability to calc regret
-        arms - list of item ids that are bandit arms
+        
+        Params:
+            `arms` - list of item ids that are bandit arms
         """
         items_popularity = test_data.ratings["item_id"].value_counts()
         n_users = test_data.ratings["user_id"].nunique()
@@ -163,11 +198,49 @@ class Bandit:
     ) -> int:
         """
         Calc reward for the case when 'arm_item_id' is shown to 'user_id'
+
+        `train_user_items` - dict of user id to the list of item ids that this user interacted with
         """
-        
+
         if user_id not in train_user_items:
             return 0
-        
-        items = set(train_user_items[user_id])
-        
+
+        items = train_user_items[user_id]
+
         return int(arm_item_id in items)
+
+    def _select_arm(
+        self,
+        successes: dict[int, int],
+        failures: dict[int, int],
+    ) -> int:
+        """
+        Select arm using Bayessian theorem
+
+        Params:
+            `successes` - item_id per # of succeeses
+            `failures` - item_id per # of failures
+        """
+
+        iidx_to_iid = dict()
+
+        alphas = []
+        betas = []
+
+        idx = 0
+        for uid, n_suc in successes.items():
+            # beta distribution formula is x^(alpha-1) * (1-x)^(beta-1). So we have to start from 1
+            alpha = n_suc + 1 
+            beta = failures[uid] + 1
+            
+            alphas.append(alpha)
+            betas.append(beta)
+            
+            iidx_to_iid[idx] = uid
+            idx += 1
+        
+        
+        samples = np.random.beta(alphas, betas)
+        
+        winner = int(np.argmax(samples))
+        return iidx_to_iid[winner]

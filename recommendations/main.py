@@ -30,7 +30,11 @@ def main():
     # TODO: we shuold probably apply bm25 before these models
     for name, predict in models.items():
         prediction = predict(train,k=outer_k)
-        bandit.apply(train, train) # TODO: we should pass to the rec model 80% of train data, and to the bandit 20% of train data
+        
+        bandit_train, bandit_test = dataset.split_train(train, quantile=0.8)
+        regrets = bandit.apply(bandit_train, bandit_test)
+        plot_regrets(regrets)
+       
         
         prediction = postproc.apply_diversity(
             recs=prediction,
@@ -97,6 +101,22 @@ def try_als() -> list[Callable[[dataset.TrainSet], pd.DataFrame]]:
     # the best is alpha: 15, lambd: 100, num_factors: 32, epsilon: 10. But same params with factors == 16 has almost same metrics but better speed
     return [partial(als_verbose, **param) for param in params]
 
+
+def plot_regrets(regrets: list[float], window: int = 10**3) -> None:
+    import matplotlib.pyplot as plt
+    
+    regret = pd.Series(regrets)
+
+    fig, top = plt.subplots(figsize=(10, 5))
+
+    top.plot(regret.rolling(window).mean(), linewidth=2)
+    top.set_title("Average regret per round")
+    top.set_ylim(bottom=0)
+    top.set_xlabel("Round")
+    top.xaxis.set_major_formatter("{x:,.0f}")  # 200,000 instead of 0.2
+    
+    fig.tight_layout()
+    plt.show()
 
 if __name__ == "__main__":
     main()
