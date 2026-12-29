@@ -116,11 +116,66 @@ def _diverse_user_recs(
 
 class Bandit:
     n_arms: int  # number of top items to use as bandit arms
+    arms: list[int] # list of item ids. TODO: for the case when there are few users we can use different rec algorithms as arms
+    
+    successes: dict[int, int] # item_id per # of succeeses
+    failures: dict[int, int] # item_id per # of failures
 
     def __init__(self, k: int) -> None:
         self.n_arms = k
+        
+        self.successes = dict()
+        self.failures = dict()
+        
+    def simulate(self, data: dataset.TrainSet, n_rounds = 10**6) -> None:
+        """
+        Essentially train bandit
+        
+        Parameters:
+            `data` - dataset rec sys is being trained on
+            `n_rounds` - number of artifial picks (recommendations)
+        """
+        
+        train_data, test_data = dataset.split_train(data)
+        
+        self.arms = self._select_arms(train_data)
+        
+        user_items = test_data.ratings.groupby("user_id")["item_id"].agg(set).to_dict()
+        
+        users = test_data.ratings["user_id"].unique().tolist()
+        
+        # emulate n_rounds requests for recommendation from random users
+        for _ in range(n_rounds):
+            user_id = users[np.random.randint(len(users))]
+            item_id = self.select([user_id])[user_id]
+            
+            # regret is calculated in the apply function (the obsolete one). Here it's not needed
+            reward = self._get_reward(user_items, item_id, user_id)
+            self.update(item_id, reward)
+                        
+            
+    def select(self, user_ids: list[int]) -> dict[int, int]:
+        """
+        Select items for users 
+        
+        Returns map user_id -> item_id
+        """
+        
+        res = dict()
+        
+        for user_id in user_ids:
+            item_id = self._select_arm()
+            res[user_id] = item_id
+            
+        return res
+    
+    def update(self, item_id: int, reward: int) -> None:
+        if reward > 0:
+            self.successes[item_id] += 1
+        else:
+            self.failures[item_id] += 1
 
-    def apply(
+    def _apply_obsolete(
         self,
         train_data: dataset.TrainSet,
         test_data: dataset.TrainSet,
@@ -148,7 +203,7 @@ class Bandit:
         n_rounds = 10**6
         for _ in range(n_rounds):
             user_id = users[np.random.randint(len(users))]
-            item_id = self._select_arm(successes, failures)
+            item_id = self._select_arm(successes, failures) # type: ignore
             
             regret = best_item_prob - gt_probs[item_id]
             reward = self._get_reward(train_user_items, item_id, user_id)
@@ -209,11 +264,7 @@ class Bandit:
 
         return int(arm_item_id in items)
 
-    def _select_arm(
-        self,
-        successes: dict[int, int],
-        failures: dict[int, int],
-    ) -> int:
+    def _select_arm(self) -> int:
         """
         Select arm using Bayessian theorem
 
@@ -228,10 +279,10 @@ class Bandit:
         betas = []
 
         idx = 0
-        for uid, n_suc in successes.items():
+        for uid, n_suc in self.successes.items():
             # beta distribution formula is x^(alpha-1) * (1-x)^(beta-1). So we have to start from 1
             alpha = n_suc + 1 
-            beta = failures[uid] + 1
+            beta = self.failures[uid] + 1
             
             alphas.append(alpha)
             betas.append(beta)

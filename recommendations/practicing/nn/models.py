@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from tqdm import tqdm
 import pandas as pd
 
-import dataset
+import exercising.dataset as dataset
 
 
 class TwoTower(nn.Module):

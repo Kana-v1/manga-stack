@@ -29,4 +29,5 @@ example*
 # Recommendations: Python venv and the downloaded MovieLens data
 /recommendations/.venv/
 /recommendations/data/
+/recommendations/practicing/nn/weights
 /recommendations/nn/weights

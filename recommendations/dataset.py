@@ -1,113 +1,239 @@
+"""
+python dataset.py items          manga from MangaBaka -> data/items.pkl
+python dataset.py seeds          mangas from my library. AniList does not provide list of all users, we have to ask for the readers of a specific manga
+python dataset.py interactions   get users data (what they're reading and their interactions with those items), from AniList -> data/interactions.csv (about 3 hours)
+"""
+
 import io
-import os
+import json
+import sqlite3
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
 import urllib.request
-import zipfile
-from dataclasses import dataclass, replace
+from datetime import date, timedelta
+from pathlib import Path
+from typing import cast
 
 import pandas as pd
-import numpy as np
 
-# MovieLens 1M: 1,000,209 ratings (1 to 5 stars) of 3,706 films by 6,040 users, from GroupLens.
-# The zip is about 6 MB. It is downloaded once, into DATA_DIR.
-MOVIELENS_URL = "https://files.grouplens.org/datasets/movielens/ml-1m.zip"
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-
-
-@dataclass
-class MovieLens:
-    """The three tables of MovieLens 1M, with the column names that rs_datasets uses."""
-
-    ratings: pd.DataFrame  # user_id, item_id, rating, timestamp (seconds since 1970), watch_time_frac
-    items: pd.DataFrame  # item_id, title, genres ("Action|Comedy")
-    users: pd.DataFrame  # user_id, gender, age, occupation, zip_code
-
-    def synthesize_implicit_feedback(self):
-        def add_watch_time(movies, noise: float = 0.15, seed: int = 42):
-            ratings = movies.ratings
-            ratings_norm = (ratings["rating"] - 1.0) / 4.0  # 1..5 -> 0..1
-
-            rng = np.random.default_rng(seed)
-            watch_frac = np.clip(ratings_norm + rng.normal(0, noise, size=len(ratings)), 0.0, 1.0)
-
-            ratings["watch_time_frac"] = watch_frac
-
-            # import matplotlib.pyplot as plt
-
-            # ratings.boxplot(column="watch_time_frac", by="rating")
-            # plt.suptitle("")
-            # plt.title("Watch Time (%) by Rating")
-            # plt.ylabel("Watch Time (%)")
-            # plt.show()
-
-        add_watch_time(self)
+DATA = Path(__file__).resolve().parent / "data"
+MANGABAKA = "https://api.mangabaka.org/v2/database/"
+ANILIST = "https://graphql.anilist.co"
+SUWAYOMI = "http://127.0.0.1:4567/api/graphql"
+HEADERS = {"User-Agent": "python-client/1.0", "Content-Type": "application/json"}
 
 
-@dataclass(frozen=True)
-class TrainSet:  # everything a model may see
-    ratings: pd.DataFrame  # train-period interactions only
-    users: pd.DataFrame  # static user features (gender, age, occupation, zip)
-    items: pd.DataFrame  # static item features (genres)
-    target_users: list[int]  # users to recommend for
+class Items(pd.DataFrame):
+    """One row per manga"""
+
+    item_id: pd.Series  # 105398 (AniList id)
+    title: pd.Series  # "Solo Leveling"
+    titles: pd.Series  # ["나 혼자만 레벨업", "I Level Up Alone", ...]
+    type: pd.Series  # "manga", "manhwa", "manhua", "oel" (made in English) or "other"
+    genres: pd.Series  # ["Drama", "Fantasy", "Action", ...]
+    # {"Based on a Novel": "core", "Handsome Male Lead": "recurrent", ...}
+    # weights: core, defining, recurrent, incidental, unweighted
+    tags: pd.Series
+    description: pd.Series  # "In a world where awakened beings called..." ("" = none)
+    popularity_rank: pd.Series  # 1.0 = most popular (NaN = unknown)
+    rating: pd.Series  # 86.1, average of all readers, 0 to 100 (NaN = not rated)
 
 
-@dataclass(frozen=True)
-class EvalSet:  # only the metrics see this
-    relevant: pd.DataFrame  # test-period ratings >= 4 of target_users
+class Interactions(pd.DataFrame):
+    """One row per person and manga."""
+
+    user_id: pd.Series  # 7 (AniList id)
+    item_id: pd.Series  # 105398 (same as in Items)
+    # "CURRENT", "COMPLETED", "DROPPED", "PAUSED", "REPEATING"
+    # or "PLANNING" (wants to read, so not a read)
+    status: pd.Series
+    chapters_read: pd.Series  # 179
+    score: pd.Series  # 90.0, this person's own, 1 to 100 (NaN = not scored)
+    timestamp: pd.Series  # 1798298203, last change, seconds since 1970
+    downloaded: pd.Series  # "2026-12-28", when we got it from AniList
 
 
-def temporal_split(ml: MovieLens, quantile: float = 0.8) -> tuple[TrainSet, EvalSet]:
-    time_threshold = ml.ratings["timestamp"].quantile(quantile, interpolation="nearest")
+def load() -> tuple[Items, Interactions]:
+    items = pd.read_pickle(DATA / "items.pkl")
+    interactions = pd.read_csv(DATA / "interactions.csv")
+    # the file keeps every download of a person, use only the newest one
+    newest = interactions.groupby("user_id")["downloaded"].transform("max")
+    interactions = interactions[interactions["downloaded"] == newest]
+    # only titles that are in items (AniList lists also contain novels)
+    interactions = interactions[interactions["item_id"].isin(items["item_id"])]
+    # cast changes nothing in the data, it only tells the editor which columns there are
+    return cast(Items, items), cast(Interactions, interactions)
 
-    train_data = ml.ratings[ml.ratings["timestamp"] <= time_threshold]
-    test_data = ml.ratings[ml.ratings["timestamp"] > time_threshold]
 
-    # remain only users that are presented in both train and test sets
-    users_intersection = set(test_data["user_id"]) & set(train_data["user_id"])
-    test_users = sorted(list(users_intersection))
+def dump_items() -> None:
+    def download(name: str) -> bytes:
+        return urllib.request.urlopen(urllib.request.Request(MANGABAKA + name, headers=HEADERS)).read()
 
-    test_data = test_data[test_data["user_id"].isin(test_users)]  #  keep only the test ratings from users who also have ratings in train_data (since metrics join left)
-    liked = test_data[test_data["rating"] >= 4]  # remain only recommended items that user actually liked in test time (put at least rating 4)
+    newest = json.loads(download("manifest.json"))["days"][0]["date"]
+    archive = download(f"series.v2.{newest}.tar.zst")
 
-    return (
-        TrainSet(ratings=train_data, users=ml.users, items=ml.items, target_users=test_users),
-        EvalSet(relevant=liked),
-    )
+    with tempfile.TemporaryDirectory(dir=DATA) as folder:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extract("series.sqlite", folder, filter="data")
+        db = sqlite3.connect(f"{folder}/series.sqlite")
+        items = pd.read_sql(ITEMS_QUERY, db)
+        db.close()
+
+    items = items.drop_duplicates("item_id", ignore_index=True)
+    items["titles"] = items["titles"].map(json.loads)  # every known title, in all languages
+    items["genres"] = items["genres"].map(json.loads)  # ["Action", "Fantasy"]
+    items["tags"] = items["tags"].map(json.loads)  # {"Dungeon": "core", "Dragons": "recurrent"}
+    items.to_pickle(DATA / "items.pkl")
+    print(f"{len(items):,} items")
     
-def split_train(data: TrainSet, quantile: float = 0.8) -> tuple[TrainSet, TrainSet]:
-    ratings = data.ratings
-    threshold = ratings["timestamp"].quantile(quantile, interpolation="nearest")
     
-    older = ratings[ratings["timestamp"] <= threshold]
-    newer = ratings[ratings["timestamp"] > threshold]
+def update_seeds() -> None:
+    """Add library titles that seeds.csv does not have yet. Rows already there stay as they are."""
 
-    return replace(data, ratings=older), replace(data, ratings=newer)  # from dataclasses import replace
+    def simplify(title: str) -> str:
+        return "".join(char for char in title.lower() if char.isalnum()) # "The Extra's Academy Survival Guide" -> theextrasacademysurvivalguide
+
+    library_query = "{ mangas(condition: {inLibrary: true}) { nodes { title } } }"
+    request = urllib.request.Request(SUWAYOMI, json.dumps({"query": library_query}).encode(), HEADERS)
+    response = json.load(urllib.request.urlopen(request))
+    library_titles = [manga["title"] for manga in response["data"]["mangas"]["nodes"]]
+
+    all_manga = pd.read_pickle(DATA / "items.pkl")
+    manga_by_title = {}  # "ironemperor" -> its row in items
+    for manga in all_manga[["item_id", "title", "titles"]].itertuples():
+        for any_title in manga.titles:
+            # different manga can share a title: keep the first one
+            manga_by_title.setdefault(simplify(any_title), manga)
+
+    # item_id: 187602, title: "Emperor of Steel", mangabaka_title: "Iron Emperor"
+    seeds = pd.read_csv(DATA / "seeds.csv")
+    titles_in_seeds = set(seeds["title"])
+    new_seeds = []
+    for library_title in library_titles:
+        if library_title in titles_in_seeds:
+            continue
+
+        manga = manga_by_title.get(simplify(library_title))
+        if manga:
+            new_seeds.append({"item_id": manga.item_id, "title": library_title, "mangabaka_title": manga.title})
+            print(f"added: {library_title} -> {manga.title} (anilist.co/manga/{manga.item_id})")
+        else:
+            print(f"NOT FOUND, add it to seeds.csv by hand: {library_title}")
+    pd.concat([seeds, pd.DataFrame(new_seeds)]).to_csv(DATA / "seeds.csv", index=False)
+    print(f"{len(new_seeds)} new seeds")
 
 
+def dump_interactions(max_age_days: int = 30) -> None:
+    """Download the lists of people we don't have yet, or got more than max_age_days ago."""
+    users_file, out = DATA / "users.csv", DATA / "interactions.csv"
+    if not users_file.exists():
+        seeds = pd.read_csv(DATA / "seeds.csv")["item_id"].tolist()
+        pd.DataFrame({"user_id": _pick_users(seeds)}).to_csv(users_file, index=False)
 
-def load_movielens() -> MovieLens:
-    """MovieLens 1M as three pandas tables. The first call downloads it."""
-    # 1. Download the zip, unless it is in DATA_DIR already.
-    folder = os.path.join(DATA_DIR, "ml-1m")
-    if not os.path.isdir(folder):
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with urllib.request.urlopen(MOVIELENS_URL) as response:
-            zipfile.ZipFile(io.BytesIO(response.read())).extractall(DATA_DIR)
+    users = pd.read_csv(users_file)["user_id"]  # one column of AniList user ids: 7, 12, ...
+    if out.exists():
+        # drop users who's data is fresher than `max_age_days` from downloading again
+        saved = pd.read_csv(out)
+        threshold = str(date.today() - timedelta(days=max_age_days))
+        fresh = saved[saved["downloaded"] >= threshold]
+        users = users[~users.isin(fresh["user_id"])]
 
-    def read(name: str, columns: list[str]) -> pd.DataFrame:
-        return pd.read_csv(
-            os.path.join(folder, name),
-            sep="::",
-            engine="python",
-            names=columns,
-            encoding="latin-1",
-        )
+    query = """query ($id: Int) { MediaListCollection(userId: $id, type: MANGA) { lists { entries {
+      mediaId status progress score(format: POINT_100) updatedAt } } } }"""
+    print(f"{len(users):,} people to download, each is saved right away: stop with Ctrl+C at any time")
+    start = time.monotonic()
+    for n, user_id in enumerate(users, start=1):
+        answer = _ask_anilist(query, id=user_id)
+        if n % 10 == 0 or n == len(users):
+            minutes_left = (time.monotonic() - start) / n * (len(users) - n) / 60
+            print(f"{n:,} of {len(users):,} people, about {minutes_left:.0f} min left", flush=True)
+        if not answer:
+            continue
+        rows = [
+            {
+                "user_id": user_id,
+                "item_id": entry["mediaId"],
+                "status": entry["status"],  # PLANNING = wants to read, so not a read
+                "chapters_read": entry["progress"],
+                "score": entry["score"] or None,  # 0 = not scored
+                "timestamp": entry["updatedAt"],
+                "downloaded": str(date.today()),
+            }
+            for group in answer["MediaListCollection"]["lists"]
+            for entry in group["entries"]
+        ]
+        if rows:  # a title can be in several of a reader's lists
+            table = pd.DataFrame(rows).drop_duplicates("item_id")
+            text = table.to_csv(header=not out.exists(), index=False)
+            # one unbuffered write, so stopping the script can't leave half a person in the file
+            with open(out, "ab", buffering=0) as file:
+                file.write(text.encode())
 
-    movies = MovieLens(
-        ratings=read("ratings.dat", ["user_id", "item_id", "rating", "timestamp"]),
-        items=read("movies.dat", ["item_id", "title", "genres"]),
-        users=read("users.dat", ["user_id", "gender", "age", "occupation", "zip_code"]),
-    )
 
-    movies.synthesize_implicit_feedback()
+ITEMS_QUERY = """
+SELECT CAST(anilist.id AS INTEGER) AS item_id,
+       (SELECT title FROM series_titles WHERE series_id = series.id
+        ORDER BY language = 'en' DESC, language LIKE '%-Latn' DESC, is_primary DESC,
+                 traits LIKE '%official%' DESC, position LIMIT 1) AS title,
+       (SELECT json_group_array(title) FROM series_titles WHERE series_id = series.id) AS titles,
+       type,
+       (SELECT json_group_array(name) FROM series_tags JOIN tags ON tags.id = tag_id
+        WHERE series_id = series.id AND is_genre) AS genres,
+       (SELECT json_group_object(name, weight) FROM series_tags JOIN tags ON tags.id = tag_id
+        WHERE series_id = series.id AND NOT is_genre) AS tags,
+       coalesce(series.description, '') AS description,
+       popularity_global_current AS popularity_rank,  -- 1 = most popular
+       stats.rating  -- average, 0 to 100
+FROM series
+JOIN series_sources AS anilist ON anilist.series_id = series.id AND provider = 'anilist'
+LEFT JOIN series_stats AS stats ON stats.series_id = series.id
+WHERE type != 'novel'
+ORDER BY popularity_rank IS NULL, popularity_rank
+"""
 
-    return movies
+
+def _ask_anilist(query: str, **variables: int) -> dict | None:
+    """The answer, or None if AniList has no such user or title."""
+    body = json.dumps({"query": query, "variables": variables}).encode()
+    while True:
+        time.sleep(2)  # AniList allows 30 requests per minute
+        try:
+            request = urllib.request.Request(ANILIST, body, HEADERS)
+            return json.load(urllib.request.urlopen(request, timeout=60))["data"]
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return None
+            if error.code != 429 and error.code < 500:  # 429 = too many requests
+                raise
+        except OSError:  # no connection
+            pass
+        print("AniList is busy or unreachable, trying again in a minute")
+        time.sleep(60)
+
+
+def _pick_users(seeds: list[int], pages: int = 3) -> list[int]:
+    """The most recently active readers of each title, 50 per page."""
+    query = """query ($id: Int, $page: Int) { Page(page: $page, perPage: 50) {
+      mediaList(mediaId: $id, type: MANGA, status_not: PLANNING, sort: UPDATED_TIME_DESC) { userId } } }"""
+    users = set()
+    for n, item_id in enumerate(seeds, start=1):
+        for page in range(1, pages + 1):
+            answer = _ask_anilist(query, id=item_id, page=page)
+            if answer:
+                users.update(reader["userId"] for reader in answer["Page"]["mediaList"])
+        print(f"looking for readers: {n} of {len(seeds)} manga, {len(users):,} people", flush=True)
+    return sorted(users)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["items"]:
+        dump_items()
+    elif sys.argv[1:] == ["seeds"]:
+        update_seeds()
+    elif sys.argv[1:] == ["interactions"]:
+        dump_interactions()
+    else:
+        print(__doc__)
