@@ -7,7 +7,7 @@ import sklearn.feature_extraction as ft
 
 def i2i_similarity(interactions: dataset.Interactions, lambd=1000) -> pd.DataFrame:
     """
-    Calculate item-to-item similarities with ease (todo: compare with als).
+    Calculate item-to-item similarities with ease (TODO: compare with als).
     Similarity in this case measures how much chance has this manga to be read if that manga was read
 
     Returns `item_id` to `item_id` matrix where each cell represents similarity between 2 items
@@ -53,7 +53,7 @@ def content_score(items: dataset.Items, interactions: dataset.Interactions, user
         for genre in item.genres:
             res[f"genre:{genre}"] = 1.0
 
-        res[f"type:{type}"] = 1.0
+        res[f"type:{item.type}"] = 1.0
 
         return res
 
