@@ -17,10 +17,9 @@ import diversity
 
 
 def main():
-    # recommend for specific users (since only one user is currently using server)
-    user_id = 3857  # TODO: change to the proper my id(probably need to inject data from sowayomi into the dataset)
+    user_id = dataset.MY_ID  # `python dataset.py me` saves what this user has read
 
-    # offline(user_id)
+    offline(user_id)
 
     items = online(user_id, 10, 0.15, 0.02)
     print(items)
@@ -30,9 +29,6 @@ def offline(user_id: int):
     """
     Train model
     """
-
-    # recommend for specific users (since only one user is currently using server)
-    user_id = 3857  # TODO: change to the proper my id(probably need to inject data from sowayomi into the dataset)
 
     items, interactions = dataset.load()
 
@@ -44,7 +40,8 @@ def offline(user_id: int):
 
     all_reads = interactions[(interactions.chapters_read > 0)]
     user_reads = all_reads[interactions.user_id == user_id].item_id.tolist()  # items that user's read
-    user_unread = simed_item_ids.difference(user_reads)
+    user_known = interactions[interactions.user_id == user_id].item_id.tolist()  # also the ones that are only in the library, not started
+    user_unread = simed_item_ids.difference(user_known)
 
     user_Sim = Sim.loc[simed_item_ids.intersection(user_reads)]  # items that are similar to the ones user's read
     user_Sim = user_Sim.sum()  # how much does each particular item is similar to all the items user's reading
@@ -63,7 +60,7 @@ def offline(user_id: int):
     model.to_pickle(_model_path(user_id))
     
     # store some scores for the items that are not included into the similarity scores. So we can recommend them in the exploration slot
-    C_unknown = C_all.drop(simed_item_ids).drop(user_reads, errors="ignore").nlargest(100)
+    C_unknown = C_all.drop(simed_item_ids).drop(user_known, errors="ignore").nlargest(100)
     C_unknown.to_pickle(_model_path(user_id, prefix='unknown_scores'))
 
 

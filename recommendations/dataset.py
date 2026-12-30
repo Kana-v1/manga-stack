@@ -1,6 +1,7 @@
 """
 python dataset.py items          manga from MangaBaka -> data/items.pkl
 python dataset.py seeds          mangas from my library. AniList does not provide list of all users, we have to ask for the readers of a specific manga
+python dataset.py me             what I have read, from my Suwayomi server -> data/my_interactions.csv (the server must be running)
 python dataset.py interactions   get users data (what they're reading and their interactions with those items), from AniList -> data/interactions.csv (about 3 hours)
 """
 
@@ -23,6 +24,7 @@ DATA = Path(__file__).resolve().parent / "data"
 MANGABAKA = "https://api.mangabaka.org/v2/database/"
 ANILIST = "https://graphql.anilist.co"
 SUWAYOMI = "http://127.0.0.1:4567/api/graphql"
+MY_ID = 0  # my user_id in interactions
 HEADERS = {"User-Agent": "python-client/1.0", "Content-Type": "application/json"}
 
 
@@ -62,6 +64,10 @@ def load() -> tuple[Items, Interactions]:
     # the file keeps every download of a person, use only the newest one
     newest = interactions.groupby("user_id")["downloaded"].transform("max")
     interactions = interactions[interactions["downloaded"] == newest]
+    if (DATA / "my_interactions.csv").exists():
+        mine = pd.read_csv(DATA / "my_interactions.csv")
+        # ignore_index: both files number their rows from 0, and row numbers must not repeat
+        interactions = pd.concat([interactions, mine], ignore_index=True)
     # only titles that are in items (AniList lists also contain novels)
     interactions = interactions[interactions["item_id"].isin(items["item_id"])]
     # cast changes nothing in the data, it only tells the editor which columns there are
@@ -93,20 +99,8 @@ def dump_items() -> None:
 def update_seeds() -> None:
     """Add library titles that seeds.csv does not have yet. Rows already there stay as they are."""
 
-    def simplify(title: str) -> str:
-        return "".join(char for char in title.lower() if char.isalnum()) # "The Extra's Academy Survival Guide" -> theextrasacademysurvivalguide
-
-    library_query = "{ mangas(condition: {inLibrary: true}) { nodes { title } } }"
-    request = urllib.request.Request(SUWAYOMI, json.dumps({"query": library_query}).encode(), HEADERS)
-    response = json.load(urllib.request.urlopen(request))
-    library_titles = [manga["title"] for manga in response["data"]["mangas"]["nodes"]]
-
-    all_manga = pd.read_pickle(DATA / "items.pkl")
-    manga_by_title = {}  # "ironemperor" -> its row in items
-    for manga in all_manga[["item_id", "title", "titles"]].itertuples():
-        for any_title in manga.titles:
-            # different manga can share a title: keep the first one
-            manga_by_title.setdefault(simplify(any_title), manga)
+    library_titles = [manga["title"] for manga in _ask_suwayomi("{ mangas(condition: {inLibrary: true}) { nodes { title } } }")]
+    manga_by_title = _manga_by_title()
 
     # item_id: 187602, title: "Emperor of Steel", mangabaka_title: "Iron Emperor"
     seeds = pd.read_csv(DATA / "seeds.csv")
@@ -116,7 +110,7 @@ def update_seeds() -> None:
         if library_title in titles_in_seeds:
             continue
 
-        manga = manga_by_title.get(simplify(library_title))
+        manga = manga_by_title.get(_simplify(library_title))
         if manga:
             new_seeds.append({"item_id": manga.item_id, "title": library_title, "mangabaka_title": manga.title})
             print(f"added: {library_title} -> {manga.title} (anilist.co/manga/{manga.item_id})")
@@ -124,6 +118,52 @@ def update_seeds() -> None:
             print(f"NOT FOUND, add it to seeds.csv by hand: {library_title}")
     pd.concat([seeds, pd.DataFrame(new_seeds)]).to_csv(DATA / "seeds.csv", index=False)
     print(f"{len(new_seeds)} new seeds")
+
+
+def dump_my_interactions(min_chapters: int = 5) -> None:
+    """
+    Save what I have read as rows of the user MY_ID. The file is written from scratch every time.
+
+    Titles outside the library count only from min_chapters read, and without adult ones:
+    most of them were opened once and say nothing about what to recommend.
+    """
+    update_seeds()  # so new library titles have an item_id
+    seeds = pd.read_csv(DATA / "seeds.csv")
+    id_by_title = dict(zip(seeds["title"], seeds["item_id"]))  # "Emperor of Steel" -> 187602
+    manga_by_title = _manga_by_title()
+
+    rows = []
+    for manga in _ask_suwayomi("{ mangas { nodes { title inLibrary lastReadChapter { chapterNumber lastReadAt } } } }"):
+        last_read = manga["lastReadChapter"] or {"chapterNumber": 0, "lastReadAt": 0}  # not started
+        chapters_read = max(0, int(last_read["chapterNumber"]))  # 112.8 -> 112, and -1 = no number
+        item_id = id_by_title.get(manga["title"])
+
+        if not manga["inLibrary"]:
+            if chapters_read < min_chapters:
+                continue
+            match = manga_by_title.get(_simplify(manga["title"]))
+            if not match or {"Adult", "Hentai"} & set(match.genres):
+                continue
+            item_id = item_id or match.item_id
+        if not item_id:
+            continue  # update_seeds has already printed it as NOT FOUND
+
+        rows.append(
+            {
+                "user_id": MY_ID,
+                "item_id": item_id,
+                "status": "CURRENT" if chapters_read else "PLANNING",
+                "chapters_read": chapters_read,
+                "score": None,  # Suwayomi has no scores
+                "timestamp": int(last_read["lastReadAt"]),
+                "downloaded": str(date.today()),
+            }
+        )
+
+    # the same manga can be there twice, from two sources: keep the one I read further
+    table = pd.DataFrame(rows).sort_values("chapters_read", ascending=False).drop_duplicates("item_id")
+    table.to_csv(DATA / "my_interactions.csv", index=False)
+    print(f"{len(table)} manga of mine, {(table['chapters_read'] > 0).sum()} of them started")
 
 
 def dump_interactions(max_age_days: int = 30) -> None:
@@ -195,6 +235,29 @@ ORDER BY popularity_rank IS NULL, popularity_rank
 """
 
 
+def _simplify(title: str) -> str:
+    """The Extra's Academy Survival Guide -> theextrasacademysurvivalguide"""
+    return "".join(char for char in title.lower() if char.isalnum())
+
+
+def _manga_by_title() -> dict:
+    """ironemperor -> its row in items, for every known title of every manga"""
+    all_manga = pd.read_pickle(DATA / "items.pkl")
+    manga_by_title = {}
+    for manga in all_manga[["item_id", "title", "titles", "genres"]].itertuples():
+        for any_title in manga.titles:
+            # different manga can share a title: keep the first one
+            manga_by_title.setdefault(_simplify(any_title), manga)
+            
+    return manga_by_title
+
+
+def _ask_suwayomi(query: str) -> list[dict]:
+    """The manga that the query finds on my server. Only reads."""
+    request = urllib.request.Request(SUWAYOMI, json.dumps({"query": query}).encode(), HEADERS)
+    return json.load(urllib.request.urlopen(request, timeout=60))["data"]["mangas"]["nodes"]
+
+
 def _ask_anilist(query: str, **variables: int) -> dict | None:
     """The answer, or None if AniList has no such user or title."""
     body = json.dumps({"query": query, "variables": variables}).encode()
@@ -233,6 +296,8 @@ if __name__ == "__main__":
         dump_items()
     elif sys.argv[1:] == ["seeds"]:
         update_seeds()
+    elif sys.argv[1:] == ["me"]:
+        dump_my_interactions()
     elif sys.argv[1:] == ["interactions"]:
         dump_interactions()
     else:
