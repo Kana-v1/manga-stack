@@ -65,7 +65,8 @@ OCR_READER = CONFIG["OCR_READER"]
 # How many unread chapters per title get their text read ahead of the reader. 0 stops this.
 OCR_AHEAD = int(CONFIG["OCR_AHEAD"])
 
-# Hours between two runs of recommendations/publish.py (recommendations.py). 0 stops them.
+# Hours between two runs of recommendations/publish.py (recommendations.py). 0 stops them,
+# and the "New" button of the library page.
 RECOMMEND_INTERVAL_HOURS = int(CONFIG["RECOMMEND_INTERVAL_HOURS"])
 
 SERVER_URL = CONFIG["SUWAYOMI_URL"].rstrip("/")
@@ -78,7 +79,9 @@ STATE_DIR = os.path.join(STATE_HOME, "manga-stack")
 DOWNLOAD_RECORD_FILE = os.path.join(STATE_DIR, "readahead-downloads.json")
 # One line per pass (history.py).
 HISTORY_FILE = os.path.join(STATE_DIR, "readahead-passes.jsonl")
-# The output of the last run of recommendations/publish.py (recommendations.py).
+# The output of recommendations/publish.py (recommendations.py): the last daily run, and the last
+# run for the "New" button.
 RECOMMEND_LOG = os.path.join(STATE_DIR, "recommendations.out")
+RECOMMEND_NEW_LOG = os.path.join(STATE_DIR, "recommendations-new.out")
 # The text of the chapters, one JSON file for each chapter (ocr.py).
 OCR_DIR = os.path.join(STATE_DIR, "ocr")

@@ -14,7 +14,7 @@ and the UI build downloads its own Flutter SDK (about 2.3 GB).
 ```bash
 scripts/build-server.ts   # download the Suwayomi-Server release that stack.conf names
 scripts/build-ui.ts       # build the patched UI and install it for the server
-scripts/start.ts          # start the server, then open http://127.0.0.1:4567
+scripts/start.ts          # start everything (server, readahead, recommendations), then open http://127.0.0.1:4567
 ```
 
 The first time only: stop the server (`scripts/stop.ts`), set

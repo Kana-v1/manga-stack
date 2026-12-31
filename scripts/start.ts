@@ -1,20 +1,27 @@
 #!/usr/bin/env bun
-// Start the Suwayomi server, which serves the custom web UI, and wait until it answers.
+// Start everything: readahead, with its hourly passes and the daily recommendations, and the
+// Suwayomi server, which serves the custom web UI. Wait until the server answers.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
-  alive, config, DATA, DEFAULT_DATA, die, flags, info, installedRevision, runScript,
+  alive, config, DATA, DEFAULT_DATA, die, flags, info, installedRevision, PROJECT, runScript,
   SERVED_UI, SERVER_JAR, SERVER_LOG, SERVER_PATH, serverAnswers, serverPids, servedRevision,
   startDetached, readaheadInstalled, warn,
 } from "./lib.ts";
 
 const opts = flags(
   `
-scripts/start.ts                start in the background, then open the UI in a browser
+scripts/start.ts                start everything in the background, then open the UI in a browser
 scripts/start.ts --no-browser   do not open a browser
 
-Also starts readahead when it is installed (scripts/readahead.ts). Console output goes to
+Everything is:
+  the server         and the UI that it serves
+  readahead          when it is installed (scripts/build-readahead.ts)
+  its passes         every READAHEAD_INTERVAL_MINUTES, the first one at once when it is overdue
+  recommendations    every RECOMMEND_INTERVAL_HOURS, and for the "New" button; readahead runs them
+
+What already runs stays as it is. scripts/stop.ts stops everything. The server's console output goes to
 ~/.local/state/manga-stack/server.out; the server's own log is <data>/logs/application.log.
 If it is already running, this only says where.`,
   ["--no-browser"],
@@ -32,6 +39,11 @@ function openUi() {
 
 if (readaheadInstalled() && runScript("readahead.ts", ["start"]) !== 0) {
   warn("readahead did not start: chapters download without upscaling");
+} else if (readaheadInstalled()) {
+  const every = (n: string, unit: string) => (Number(n) ? `every ${n} ${unit}` : "off");
+  const recommender = existsSync(join(PROJECT, "recommendations", ".venv", "bin", "python"));
+  info(`passes: ${every(config.READAHEAD_INTERVAL_MINUTES, "minutes")}`);
+  info(`recommendations: ${recommender ? every(config.RECOMMEND_INTERVAL_HOURS, "hours") : "off, no recommendations/.venv"}`);
 }
 
 const running = serverPids();

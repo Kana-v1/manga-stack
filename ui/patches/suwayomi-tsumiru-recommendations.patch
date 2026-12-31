@@ -20,17 +20,20 @@ index ab4a4449..fa2b97f7 100644
          onOpen: onOpen,
 diff --git a/lib/src/features/library/presentation/library/widgets/library_recommendations.dart b/lib/src/features/library/presentation/library/widgets/library_recommendations.dart
 new file mode 100644
-index 00000000..4db6f538
+index 00000000..31c58694
 --- /dev/null
 +++ b/lib/src/features/library/presentation/library/widgets/library_recommendations.dart
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,257 @@
 +// manga-stack: recommended titles above the library, with a line under them. The lists are made
 +// once a day by recommendations/publish.py, which saves them as global metadata on the server.
-+// The button on the line shows the next list.
++// The line has two buttons: one shows the next list, "New" asks for a list with other titles.
++// Every title shown here gets a mark, so that it is not recommended again for a month.
 +
++import 'dart:async';
 +import 'dart:convert';
 +
 +import 'package:fluentui_system_icons/fluentui_system_icons.dart';
++import 'package:flutter_hooks/flutter_hooks.dart';
 +import 'package:graphql/client.dart';
 +import 'package:hooks_riverpod/hooks_riverpod.dart';
 +import 'package:material_ui/material_ui.dart';
@@ -39,15 +42,23 @@ index 00000000..4db6f538
 +import '../../../../../graphql/__generated__/schema.graphql.dart';
 +import '../../../../../routes/router_config.dart';
 +import '../../../../../utils/extensions/custom_extensions.dart';
++import '../../../../../utils/misc/toast/toast.dart';
++import '../../../../../utils/webui_meta/__generated__/webui_meta.graphql.dart';
 +import '../../../../../utils/webui_meta/webui_meta_repository.dart';
 +import '../../../../manga_book/domain/manga/manga_model.dart';
++import '../../../../settings/presentation/downloads/data/graphql/__generated__/global_meta.graphql.dart';
 +import '../../../data/graphql/__generated__/query.graphql.dart';
 +import '../controller/library_controller.dart';
 +import '../controller/library_manga_list.dart';
 +import 'library_manga_grid_view.dart';
 +
-+/// META_KEY in recommendations/publish.py.
++/// META_KEY and SEEN_KEY in recommendations/publish.py, REQUEST_KEY in readahead/recommendations.py.
 +const _metaKey = 'manga_stack_recommendations';
++const _seenKey = 'manga_stack_recommendation_seen';
++const _requestKey = 'manga_stack_recommendations_request';
++
++/// How long the "New" button waits for its list.
++const _maxWait = Duration(minutes: 3);
 +
 +/// All lists of recommended titles. Empty when there are none, or the server does not answer.
 +final libraryRecommendationsProvider = FutureProvider<List<List<MangaDto>>>((
@@ -89,7 +100,7 @@ index 00000000..4db6f538
 +  }
 +});
 +
-+/// Counts the clicks on the button: which list to show.
++/// Which list to show: the number of clicks on the next button.
 +final _clicksProvider = NotifierProvider<_Clicks, int>(_Clicks.new);
 +
 +class _Clicks extends Notifier<int> {
@@ -97,17 +108,84 @@ index 00000000..4db6f538
 +  int build() => 0;
 +
 +  void next() => state++;
++
++  void first() => state = 0;
++}
++
++/// The "New" button. True while it waits for its list.
++final _newListProvider = NotifierProvider<_NewList, bool>(_NewList.new);
++
++class _NewList extends Notifier<bool> {
++  @override
++  bool build() => false;
++
++  /// Asks for a new list and shows it. False when it did not come in time.
++  Future<bool> request() async {
++    if (state) return true;
++    state = true;
++    try {
++      final client = ref.read(graphQlClientProvider);
++      final id = '${DateTime.now().millisecondsSinceEpoch}';
++      // 1. Leave the request on the server. Readahead looks for it every few seconds.
++      final sent = await client.mutate$SetGlobalMeta(
++        Options$Mutation$SetGlobalMeta(
++          variables: Variables$Mutation$SetGlobalMeta(
++            key: _requestKey,
++            value: id,
++          ),
++        ),
++      );
++      if (sent.hasException) return false;
++
++      // 2. Wait until the recommendations carry the id of the request.
++      final end = DateTime.now().add(_maxWait);
++      while (DateTime.now().isBefore(end)) {
++        await Future<void>.delayed(const Duration(seconds: 2));
++        final metas = await WebUiMetaRepository(client).readGlobalMetas();
++        final json = jsonDecode(metas[_metaKey] ?? '{}') as Map;
++        if (json['request'] != id) continue;
++
++        // 3. The new list is the first one.
++        ref.invalidate(libraryRecommendationsProvider);
++        await ref.read(libraryRecommendationsProvider.future);
++        ref.read(_clicksProvider.notifier).first();
++        return true;
++      }
++      return false;
++    } catch (_) {
++      return false;
++    } finally {
++      state = false;
++    }
++  }
++}
++
++/// Marks the titles as shown, with the time in seconds. A failure only means that they can be
++/// recommended again.
++Future<void> _markSeen(GraphQLClient client, List<int> mangaIds) async {
++  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
++  await client.mutate$SetWebUiMangaMetas(
++    Options$Mutation$SetWebUiMangaMetas(
++      variables: Variables$Mutation$SetWebUiMangaMetas(
++        input: Input$SetMangaMetasInput(
++          items: [
++            Input$SetMangaMetasItemInput(
++              mangaIds: mangaIds,
++              metas: [Input$MetaInput(key: _seenKey, value: '$now')],
++            ),
++          ],
++        ),
++      ),
++    ),
++  );
 +}
 +
 +/// A sliver: the recommended titles and the line under them. Nothing during a search.
-+class LibraryRecommendations extends ConsumerWidget {
++class LibraryRecommendations extends HookConsumerWidget {
 +  const LibraryRecommendations({super.key});
 +
 +  @override
 +  Widget build(BuildContext context, WidgetRef ref) {
-+    const nothing = SliverToBoxAdapter(child: SizedBox.shrink());
-+    if (ref.watch(libraryQueryProvider).isNotBlank) return nothing;
-+
 +    // A title goes from the list when it is added to the library.
 +    final library = ref.watch(libraryMangaListProvider).value ?? const [];
 +    final inLibrary = {for (final manga in library) manga.id};
@@ -119,33 +197,54 @@ index 00000000..4db6f538
 +            if (!inLibrary.contains(manga.id)) manga,
 +        ],
 +    ].where((list) => list.isNotEmpty).toList();
-+    if (lists.isEmpty) return nothing;
++    final clicks = ref.watch(_clicksProvider);
++    final searching = ref.watch(libraryQueryProvider).isNotBlank;
++    final items = lists.isEmpty || searching
++        ? const <MangaDto>[]
++        : lists[clicks % lists.length];
 +
-+    final items = lists[ref.watch(_clicksProvider) % lists.length];
++    // Runs once for each list that is shown.
++    final ids = [for (final manga in items) manga.id];
++    useEffect(() {
++      if (ids.isNotEmpty) {
++        unawaited(_markSeen(ref.read(graphQlClientProvider), ids));
++      }
++      return null;
++    }, [ids.join(' ')]);
++
++    if (items.isEmpty) {
++      return const SliverToBoxAdapter(child: SizedBox.shrink());
++    }
 +    return SliverMainAxisGroup(
 +      slivers: [
 +        LibraryMangaSliver(
 +          items: items,
 +          onOpen: (manga) => MangaRoute(mangaId: manga.id).push(context),
 +        ),
-+        SliverToBoxAdapter(
-+          child: _Line(onNext: ref.read(_clicksProvider.notifier).next),
-+        ),
++        const SliverToBoxAdapter(child: _Line()),
 +      ],
 +    );
 +  }
 +}
 +
-+/// ─────────── Recommended ⟳ ───────────
-+class _Line extends StatelessWidget {
-+  const _Line({required this.onNext});
-+
-+  final VoidCallback onNext;
++/// ─────────── Recommended ⟳ ✨New ───────────
++class _Line extends ConsumerWidget {
++  const _Line();
 +
 +  @override
-+  Widget build(BuildContext context) {
++  Widget build(BuildContext context, WidgetRef ref) {
 +    final color = context.theme.colorScheme.primary;
 +    final line = Expanded(child: Divider(color: color, thickness: 2));
++    final waiting = ref.watch(_newListProvider);
++
++    Future<void> requestNew() async {
++      final toast = ref.read(toastProvider);
++      final came = await ref.read(_newListProvider.notifier).request();
++      if (!came) {
++        toast?.show('No new recommendations yet. Is readahead running?');
++      }
++    }
++
 +    return Padding(
 +      padding: const EdgeInsets.symmetric(vertical: 8),
 +      child: Row(
@@ -157,10 +256,23 @@ index 00000000..4db6f538
 +            style: context.theme.textTheme.titleSmall?.copyWith(color: color),
 +          ),
 +          IconButton(
-+            tooltip: 'Recommend other titles',
-+            onPressed: onNext,
++            tooltip: 'Show the next list',
++            onPressed: ref.read(_clicksProvider.notifier).next,
 +            color: color,
 +            icon: const Icon(FluentIcons.arrow_sync_24_regular),
++          ),
++          Tooltip(
++            message: 'Find titles that were not shown yet',
++            child: TextButton.icon(
++              onPressed: waiting ? null : requestNew,
++              icon: waiting
++                  ? const SizedBox.square(
++                      dimension: 18,
++                      child: CircularProgressIndicator(strokeWidth: 2),
++                    )
++                  : const Icon(FluentIcons.sparkle_24_regular),
++              label: const Text('New'),
++            ),
 +          ),
 +          const SizedBox(width: 12),
 +          line,

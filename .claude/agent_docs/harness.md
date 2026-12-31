@@ -75,7 +75,9 @@ The seams where drift is silent. Check both sides when touching either.
 | readahead's port 8765 | `READAHEAD_PORT` in `stack.conf` <-> `_readaheadPort` in the bubble-text patch | the reader shows no bubble boxes |
 | the text file of a chapter (`/api/ocr`): `pages[].index`, `regions[].box` (fractions), `pages[].panels` (fractions) | `readahead/ocr.py read_chapter` and `ads.py shift` <-> `bubble_text_layer.dart _fetch` | no bubble boxes, or clicks that stop in the wrong place |
 | the tag key `manga_stack_upscaled` | `readahead/tags.py KEY` <-> `isUpscaled` in the upscaled-mark patch | the "HD" mark never shows |
-| the global meta `manga_stack_recommendations`: `{"updated": seconds, "lists": [[manga ids]]}` | `recommendations/publish.py` <-> `library_recommendations.dart` in the recommendations patch | no recommendations above the library |
+| the global meta `manga_stack_recommendations`: `{"updated": seconds, "request": id, "lists": [[manga ids]]}`, at most 4096 characters | `recommendations/publish.py` <-> `library_recommendations.dart` in the recommendations patch | no recommendations above the library |
+| the "New" button: its request id in the global meta `manga_stack_recommendations_request`, the same id in `request` above is the answer | `library_recommendations.dart` <-> `readahead/recommendations.py` and `publish.py` | the button waits 3 minutes, then says that there is nothing new |
+| the manga meta `manga_stack_recommendation_seen` (seconds) | `library_recommendations.dart` <-> `SEEN_KEY` in `publish.py` | shown titles are recommended again |
 | when a library update is done | the server stamps `lastUpdateTimestamp` at the start of an update <-> `suwayomi.py update_library` | a pass plans before the update ran, or waits 10 minutes and fails |
 | the `expected` code block format | `expected-config.md` <-> `doctor.ts expectedConfig()` | doctor checks nothing and passes |
 | skill names | `CLAUDE.md` routes <-> `.claude/skills/` | a route to a skill that does not exist |

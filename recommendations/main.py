@@ -85,7 +85,7 @@ def online(
     top = S.nlargest(k - 1)
     
     C_unknown = pd.read_pickle(_model_path(user_id, prefix='unknown_scores')).drop(exclude, errors="ignore")
-    ids = top.index.append(C_unknown.sample(1).index)
+    ids = top.index.append(C_unknown.sample(min(1, len(C_unknown))).index)
     
     result = items.set_index("item_id").loc[ids, ["title", "type", "genres"]]
     result["sim_score"] = top

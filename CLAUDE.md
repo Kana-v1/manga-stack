@@ -13,7 +13,7 @@ setup, and how to change it: `.claude/agent_docs/harness.md`.
 ## Commands
 
 ```bash
-scripts/start.ts | stop.ts | restart.ts                   # server + readahead; the server serves the UI
+scripts/start.ts | stop.ts | restart.ts                   # everything: server (serves the UI), readahead, recommendations
 scripts/build-ui.ts                                       # Tsumiru + ui/patches -> <data>/webUI
 scripts/build-server.ts                                   # server release -> server/
 scripts/build-readahead.ts                                # readahead venv (PyTorch CUDA) + model
