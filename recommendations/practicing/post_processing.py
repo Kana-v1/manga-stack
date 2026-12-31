@@ -1,6 +1,6 @@
 import pandas as pd
 import numpy as np
-import dataset
+import practicing.dataset as dataset
 
 
 def apply_diversity(

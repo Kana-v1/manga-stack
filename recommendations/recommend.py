@@ -7,10 +7,9 @@ from scipy.sparse import csr_matrix
 from sklearn.feature_extraction import DictVectorizer
 from sklearn.feature_extraction.text import TfidfTransformer
 
-
 def i2i_similarity(interactions: dataset.Interactions, lambd=1000) -> pd.DataFrame:
     """
-    Calculate item-to-item similarities with ease (TODO: compare with als).
+    Calculate item-to-item similarities with ease.
     Similarity in this case measures how much chance has this item to be read if that item was read
 
     Returns `item_id` to `item_id` matrix where each cell represents similarity between 2 items

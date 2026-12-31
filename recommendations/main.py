@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 import recommend as rec
 import dataset
 import pandas as pd
@@ -29,13 +31,9 @@ def main():
     print(items)
 
 
-def offline(user_id: int, sim_alg: Literal['ease', 'als'] = 'ease'):
+def offline(user_id: int):
     """
-    Train model
-    
-    Params:F
-        user_id - id of the user for whome we're training model
-        sim_alg - what algorithm should be used to calculate similarity score
+    Train model    
     """
 
     items, interactions = dataset.load()
@@ -60,6 +58,7 @@ def online(
     k: int,
     gamma: float,
     sigma: float,
+    exclude: Iterable[int] = (),
 ) -> dataset.Items:
     """
     Use pretrained model
@@ -69,10 +68,11 @@ def online(
         k - number of items to return
         gamma - hyper param that defines penalization for item popularity. Usually [0.1; 0.2]
         sigma - hyper param that defines noise addition to the final score. Usually [0.02; 0.05]
+        exclude - item ids that must not be recommended, e.g. the ones from the previous recommendations
     """
 
     items, _ = dataset.load()
-    model = pd.read_pickle(_model_path(user_id))
+    model = pd.read_pickle(_model_path(user_id)).drop(exclude, errors="ignore")
 
     n_readers = model["n_readers"]
     S = rec.blend(model)
@@ -84,7 +84,7 @@ def online(
 
     top = S.nlargest(k - 1)
     
-    C_unknown = pd.read_pickle(_model_path(user_id, prefix='unknown_scores'))
+    C_unknown = pd.read_pickle(_model_path(user_id, prefix='unknown_scores')).drop(exclude, errors="ignore")
     ids = top.index.append(C_unknown.sample(1).index)
     
     result = items.set_index("item_id").loc[ids, ["title", "type", "genres"]]
@@ -97,4 +97,5 @@ def _model_path(user_id: int, prefix: str='') -> Path:
     return dataset.DATA / f"{prefix}_model_{user_id}.pkl"
 
 
-main()
+if __name__ == "__main__":
+    main()
