@@ -17,7 +17,7 @@ line, then fix the drift or this doc, and say which you did. A stale map gets tr
 | `ui/` | our changes to the UI: `patches/*.patch` in the order of `patches/series`, `apply.ts` (apply them), `patch-tool.ts` (edit one), `clone.ts` (shared by those, the build and `doctor`), `README.md` | yes |
 | `readahead/` | the readahead service (modules listed at the top of `readahead.py`), requirements, `pyproject.toml` (ruff and mypy settings) | yes |
 | `readahead/.venv/`, `readahead/models/` | PyTorch CUDA venv (~5.5 GB), the model | no |
-| `recommendations/` | local research notes for a future recommender (`README.md` data sources, `implicit-signals.md`, `learning-path.md`). Code for it will go here too | notes: no (git-ignored). Code: yes |
+| `recommendations/` | the recommender. `publish.py` trains it and saves the recommended titles on the server; readahead runs it once a day. `evaluate.py` measures it. Research notes in `*.md` | notes, data and `.venv`: no (git-ignored). Code: yes |
 | `extensions/` | local copies of the installed extensions | yes |
 | `backups/` | daily library backups the server writes (`*.tachibk`) | no (folder kept by `.gitkeep`) |
 | `server/` | Suwayomi-Server release, unpacked by `build-server.ts` | no |
@@ -54,6 +54,8 @@ On conflict, these win over this doc and over skills that paraphrase them.
 | `ui/patches/suwayomi-tsumiru-bubble-text.patch`, `...-click-scroll-stops.patch` | the bubble boxes, where a forward click stops, and its mark |
 | `ui/patches/suwayomi-tsumiru-continue-reading-link.patch` | the continue-reading button as a link (nested `WebRouteLink`s) |
 | `ui/patches/suwayomi-tsumiru-library-refresh.patch` | the periodic and the forced reload of the library's read progress |
+| `ui/patches/suwayomi-tsumiru-recommendations.patch` | the recommended titles above the library, their line and button |
+| `recommendations/publish.py` | which titles are recommended, and how they are found on the sources |
 | `.claude/skills/stack-doctor/references/expected-config.md` | the intended server settings |
 | `ui/clone.ts` `lintPatch()` | the patch lint rules |
 
@@ -73,6 +75,7 @@ The seams where drift is silent. Check both sides when touching either.
 | readahead's port 8765 | `READAHEAD_PORT` in `stack.conf` <-> `_readaheadPort` in the bubble-text patch | the reader shows no bubble boxes |
 | the text file of a chapter (`/api/ocr`): `pages[].index`, `regions[].box` (fractions), `pages[].panels` (fractions) | `readahead/ocr.py read_chapter` and `ads.py shift` <-> `bubble_text_layer.dart _fetch` | no bubble boxes, or clicks that stop in the wrong place |
 | the tag key `manga_stack_upscaled` | `readahead/tags.py KEY` <-> `isUpscaled` in the upscaled-mark patch | the "HD" mark never shows |
+| the global meta `manga_stack_recommendations`: `{"updated": seconds, "lists": [[manga ids]]}` | `recommendations/publish.py` <-> `library_recommendations.dart` in the recommendations patch | no recommendations above the library |
 | when a library update is done | the server stamps `lastUpdateTimestamp` at the start of an update <-> `suwayomi.py update_library` | a pass plans before the update ran, or waits 10 minutes and fails |
 | the `expected` code block format | `expected-config.md` <-> `doctor.ts expectedConfig()` | doctor checks nothing and passes |
 | skill names | `CLAUDE.md` routes <-> `.claude/skills/` | a route to a skill that does not exist |

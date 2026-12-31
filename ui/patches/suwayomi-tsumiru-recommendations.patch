@@ -1,0 +1,211 @@
+diff --git a/lib/src/features/library/presentation/library/widgets/library_manga_grid_view.dart b/lib/src/features/library/presentation/library/widgets/library_manga_grid_view.dart
+index ab4a4449..fa2b97f7 100644
+--- a/lib/src/features/library/presentation/library/widgets/library_manga_grid_view.dart
++++ b/lib/src/features/library/presentation/library/widgets/library_manga_grid_view.dart
+@@ -24,6 +24,7 @@ import '../../../../manga_book/domain/manga/manga_model.dart';
+ import '../../../../manga_book/presentation/manga_details/controller/manga_details_controller.dart';
+ import '../../../../settings/presentation/appearance/widgets/grid_cover_width_slider/grid_cover_width_slider.dart';
+ import '../controller/library_controller.dart';
++import 'library_recommendations.dart';
+ 
+ class LibraryMangaGridView extends StatelessWidget {
+   const LibraryMangaGridView({
+@@ -46,6 +47,7 @@ class LibraryMangaGridView extends StatelessWidget {
+   @override
+   Widget build(BuildContext context) => CustomScrollView(
+     slivers: [
++      const LibraryRecommendations(), // manga-stack
+       LibraryMangaSliver(
+         items: items,
+         onOpen: onOpen,
+diff --git a/lib/src/features/library/presentation/library/widgets/library_recommendations.dart b/lib/src/features/library/presentation/library/widgets/library_recommendations.dart
+new file mode 100644
+index 00000000..4db6f538
+--- /dev/null
++++ b/lib/src/features/library/presentation/library/widgets/library_recommendations.dart
+@@ -0,0 +1,145 @@
++// manga-stack: recommended titles above the library, with a line under them. The lists are made
++// once a day by recommendations/publish.py, which saves them as global metadata on the server.
++// The button on the line shows the next list.
++
++import 'dart:convert';
++
++import 'package:fluentui_system_icons/fluentui_system_icons.dart';
++import 'package:graphql/client.dart';
++import 'package:hooks_riverpod/hooks_riverpod.dart';
++import 'package:material_ui/material_ui.dart';
++
++import '../../../../../global_providers/global_providers.dart';
++import '../../../../../graphql/__generated__/schema.graphql.dart';
++import '../../../../../routes/router_config.dart';
++import '../../../../../utils/extensions/custom_extensions.dart';
++import '../../../../../utils/webui_meta/webui_meta_repository.dart';
++import '../../../../manga_book/domain/manga/manga_model.dart';
++import '../../../data/graphql/__generated__/query.graphql.dart';
++import '../controller/library_controller.dart';
++import '../controller/library_manga_list.dart';
++import 'library_manga_grid_view.dart';
++
++/// META_KEY in recommendations/publish.py.
++const _metaKey = 'manga_stack_recommendations';
++
++/// All lists of recommended titles. Empty when there are none, or the server does not answer.
++final libraryRecommendationsProvider = FutureProvider<List<List<MangaDto>>>((
++  ref,
++) async {
++  final client = ref.watch(graphQlClientProvider);
++  try {
++    // 1. The ids: {"updated": 1798700000, "lists": [[12, 34], [56, 78]]}
++    final metas = await WebUiMetaRepository(client).readGlobalMetas();
++    final saved = metas[_metaKey];
++    if (saved == null) return const [];
++    final json = jsonDecode(saved) as Map<String, dynamic>;
++    final lists = [
++      for (final list in json['lists'] as List) (list as List).cast<int>(),
++    ];
++
++    // 2. The titles of all lists at once, so that the button needs no loading.
++    final titles = await client
++        .query$GetCategoryMangas(
++          Options$Query$GetCategoryMangas(
++            fetchPolicy: FetchPolicy.noCache,
++            variables: Variables$Query$GetCategoryMangas(
++              filter: Input$MangaFilterInput(
++                id: Input$IntFilterInput($in: lists.expand((l) => l).toList()),
++              ),
++              withFirstUnread: false,
++            ),
++          ),
++        )
++        .getData((data) => data.mangas.nodes);
++    final byId = {
++      for (final manga in titles ?? const <MangaDto>[]) manga.id: manga,
++    };
++    return [
++      for (final list in lists) [for (final id in list) ?byId[id]],
++    ];
++  } catch (_) {
++    return const [];
++  }
++});
++
++/// Counts the clicks on the button: which list to show.
++final _clicksProvider = NotifierProvider<_Clicks, int>(_Clicks.new);
++
++class _Clicks extends Notifier<int> {
++  @override
++  int build() => 0;
++
++  void next() => state++;
++}
++
++/// A sliver: the recommended titles and the line under them. Nothing during a search.
++class LibraryRecommendations extends ConsumerWidget {
++  const LibraryRecommendations({super.key});
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    const nothing = SliverToBoxAdapter(child: SizedBox.shrink());
++    if (ref.watch(libraryQueryProvider).isNotBlank) return nothing;
++
++    // A title goes from the list when it is added to the library.
++    final library = ref.watch(libraryMangaListProvider).value ?? const [];
++    final inLibrary = {for (final manga in library) manga.id};
++    final all = ref.watch(libraryRecommendationsProvider).value ?? const [];
++    final lists = [
++      for (final list in all)
++        [
++          for (final manga in list)
++            if (!inLibrary.contains(manga.id)) manga,
++        ],
++    ].where((list) => list.isNotEmpty).toList();
++    if (lists.isEmpty) return nothing;
++
++    final items = lists[ref.watch(_clicksProvider) % lists.length];
++    return SliverMainAxisGroup(
++      slivers: [
++        LibraryMangaSliver(
++          items: items,
++          onOpen: (manga) => MangaRoute(mangaId: manga.id).push(context),
++        ),
++        SliverToBoxAdapter(
++          child: _Line(onNext: ref.read(_clicksProvider.notifier).next),
++        ),
++      ],
++    );
++  }
++}
++
++/// ─────────── Recommended ⟳ ───────────
++class _Line extends StatelessWidget {
++  const _Line({required this.onNext});
++
++  final VoidCallback onNext;
++
++  @override
++  Widget build(BuildContext context) {
++    final color = context.theme.colorScheme.primary;
++    final line = Expanded(child: Divider(color: color, thickness: 2));
++    return Padding(
++      padding: const EdgeInsets.symmetric(vertical: 8),
++      child: Row(
++        children: [
++          line,
++          const SizedBox(width: 12),
++          Text(
++            'Recommended',
++            style: context.theme.textTheme.titleSmall?.copyWith(color: color),
++          ),
++          IconButton(
++            tooltip: 'Recommend other titles',
++            onPressed: onNext,
++            color: color,
++            icon: const Icon(FluentIcons.arrow_sync_24_regular),
++          ),
++          const SizedBox(width: 12),
++          line,
++        ],
++      ),
++    );
++  }
++}
+diff --git a/lib/src/features/library/presentation/library/widgets/library_refresh.dart b/lib/src/features/library/presentation/library/widgets/library_refresh.dart
+index 4322caf3..1eca5556 100644
+--- a/lib/src/features/library/presentation/library/widgets/library_refresh.dart
++++ b/lib/src/features/library/presentation/library/widgets/library_refresh.dart
+@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
+ 
+ import '../controller/library_controller.dart';
+ import '../controller/library_manga_list.dart';
++import 'library_recommendations.dart';
+ 
+ /// Time between two automatic reloads.
+ const _interval = Duration(minutes: 10);
+@@ -29,6 +30,7 @@ void refreshLibrary(WidgetRef ref) {
+   // Each category tab refreshes too. Otherwise its list sees the new library as a reload of a
+   // dependency, and the tab shows its loading view instead of the covers until the data comes.
+   ref.invalidate(categoryMangaListProvider);
++  ref.invalidate(libraryRecommendationsProvider);
+ }
+ 
+ /// The automatic reloads, while the widget that calls this is mounted.
+diff --git a/lib/src/features/library/presentation/library/widgets/library_sections_view.dart b/lib/src/features/library/presentation/library/widgets/library_sections_view.dart
+index 16f9c4a6..fc22239a 100644
+--- a/lib/src/features/library/presentation/library/widgets/library_sections_view.dart
++++ b/lib/src/features/library/presentation/library/widgets/library_sections_view.dart
+@@ -23,6 +23,7 @@ import '../controller/library_controller.dart';
+ import '../controller/library_grouping.dart';
+ import '../controller/library_manga_list.dart';
+ import 'library_manga_grid_view.dart';
++import 'library_recommendations.dart';
+ 
+ typedef LibrarySection = ({int id, String name});
+ 
+@@ -115,6 +116,7 @@ class LibrarySectionsView extends HookConsumerWidget {
+         child: CustomScrollView(
+           controller: scrollController,
+           slivers: [
++            const LibraryRecommendations(), // manga-stack
+             for (final section in sections)
+               _Section(
+                 key: ValueKey(section.id),

@@ -16,12 +16,14 @@ Threads:
 - the HTTP server: one thread per request
 - the scheduler (background.py)
 - the follower (follow.py)
+- the recommender (recommendations.py)
 - the job worker, which downloads, upscales and reads text (jobs.py)
 - one thread per pass, which waits for the chapters of the pass
 
 The modules in this folder:
   background.py       the pass, and the scheduler that starts one every INTERVAL_MINUTES
   follow.py           between passes, the next chapters of the titles being read, library or not
+  recommendations.py  once a day, new recommended titles for the library page
   history.py          one line per pass, kept across restarts
   planner.py          what to upscale ahead of the reader, and which downloads to delete
   jobs.py             the queue of jobs: download and upscale a chapter, or read its text
@@ -58,7 +60,15 @@ import jobs
 import memory
 import ocr
 import planner
-from config import FOLLOW_INTERVAL_SECONDS, INTERVAL_MINUTES, MODEL_PATH, PORT, SERVER_URL
+import recommendations
+from config import (
+    FOLLOW_INTERVAL_SECONDS,
+    INTERVAL_MINUTES,
+    MODEL_PATH,
+    PORT,
+    RECOMMEND_INTERVAL_HOURS,
+    SERVER_URL,
+)
 from datatypes import Health, Kind, ModelInfo
 
 log = logging.getLogger("readahead")
@@ -156,4 +166,6 @@ if __name__ == "__main__":
         threading.Thread(target=background.scheduler, daemon=True).start()
     if FOLLOW_INTERVAL_SECONDS:
         threading.Thread(target=follow.follower, daemon=True).start()
+    if RECOMMEND_INTERVAL_HOURS:
+        threading.Thread(target=recommendations.recommender, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
