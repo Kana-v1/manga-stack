@@ -3,6 +3,7 @@ import dataset
 import pandas as pd
 from pathlib import Path
 import diversity
+from typing import Literal
 
 """
 1. item to item similarity with EASE or ALS
@@ -21,46 +22,36 @@ def main():
 
     offline(user_id)
 
-    items = online(user_id, 10, 0.15, 0.02)
+    k = 10
+    noise_lvl = 0.02 # TODO: make these params randomized
+    popularity_penalty = 0.15 
+    items = online(user_id, k, popularity_penalty, noise_lvl)
     print(items)
 
 
-def offline(user_id: int):
+def offline(user_id: int, sim_alg: Literal['ease', 'als'] = 'ease'):
     """
     Train model
+    
+    Params:F
+        user_id - id of the user for whome we're training model
+        sim_alg - what algorithm should be used to calculate similarity score
     """
 
     items, interactions = dataset.load()
 
+    user_known = interactions[interactions.user_id == user_id]  # items that are already in the library (either started or not)
+    user_reads = user_known[user_known.chapters_read > 0]
+    n_readers = interactions[interactions.chapters_read > 0].groupby("item_id")["user_id"].count()  # one number per item
+
     Sim = rec.i2i_similarity(interactions)
-    simed_item_ids = Sim.index  # item ids that are presented in the Similarity matrix
+    C = rec.content_score(rec.item_vectors(items), items, user_reads.item_id)
 
-    C_all = rec.content_score(items, interactions, user_id)
-    C = C_all[simed_item_ids]  # filter out by item_id since Sim contains only "active" items (so Sim matrix fits into the memory)
-
-    all_reads = interactions[(interactions.chapters_read > 0)]
-    user_reads = all_reads[interactions.user_id == user_id].item_id.tolist()  # items that user's read
-    user_known = interactions[interactions.user_id == user_id].item_id.tolist()  # also the ones that are only in the library, not started
-    user_unread = simed_item_ids.difference(user_known)
-
-    user_Sim = Sim.loc[simed_item_ids.intersection(user_reads)]  # items that are similar to the ones user's read
-    user_Sim = user_Sim.sum()  # how much does each particular item is similar to all the items user's reading
-
-    user_Sim = user_Sim[user_unread].rank(pct=True)
-    C = C[user_unread].rank(pct=True)
-    n_readers = all_reads.groupby("item_id").size()[user_unread]  # one number per item
-
-    model = pd.DataFrame(
-        {
-            "similarity_score": user_Sim,
-            "content_score": C,
-            "n_readers": n_readers,
-        }
-    )
+    model = rec.score_candidates(Sim, C, n_readers, user_reads.item_id, user_known.item_id)
     model.to_pickle(_model_path(user_id))
-    
+
     # store some scores for the items that are not included into the similarity scores. So we can recommend them in the exploration slot
-    C_unknown = C_all.drop(simed_item_ids).drop(user_known, errors="ignore").nlargest(100)
+    C_unknown = C.drop(Sim.index).drop(user_known.item_id, errors="ignore").nlargest(100)
     C_unknown.to_pickle(_model_path(user_id, prefix='unknown_scores'))
 
 
@@ -84,16 +75,12 @@ def online(
     model = pd.read_pickle(_model_path(user_id))
 
     n_readers = model["n_readers"]
-    C = model["content_score"]
-    S = model["similarity_score"]
-
-    # the more users have read specific title - the more weight it's similarity have for recommendations
-    alpha = n_readers / (n_readers + 100)
-    S = alpha * S + (1 - alpha) * C
+    S = rec.blend(model)
 
     # apply exploration stuff so that recSys does not always returns the same items
+    
     S = diversity.apply_popularity_penalty(S, n_readers, gamma)
-    S = diversity.add_exploration_noise(S, alpha, sigma)
+    S = diversity.add_exploration_noise(S, rec.confidence(n_readers), sigma)
 
     top = S.nlargest(k - 1)
     
