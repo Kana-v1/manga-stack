@@ -82,6 +82,7 @@ The seams where drift is silent. Check both sides when touching either.
 | the global meta `manga_stack_recommendations`: `{"updated": seconds, "request": id, "lists": [[manga ids]]}`, at most 4096 characters | `recommendations/publish.py` <-> `library_recommendations.dart` in the recommendations patch | no recommendations above the library |
 | the "New" button: its request id in the global meta `manga_stack_recommendations_request`, the same id in `request` above is the answer | `library_recommendations.dart` <-> `readahead/recommendations.py` and `publish.py` | the button waits 3 minutes, then says that there is nothing new |
 | the manga meta `manga_stack_recommendation_seen` (seconds) | `library_recommendations.dart` <-> `SEEN_KEY` in `publish.py` | shown titles are recommended again |
+| the source meta `webUI_isPinned` (`"true"`) | Tsumiru's `source_model.dart` <-> `PINNED_KEY` in `publish.py` | `publish.py` stops with "no pinned sources" |
 | when a library update is done | the server stamps `lastUpdateTimestamp` at the start of an update <-> `suwayomi.py update_library` | a pass plans before the update ran, or waits 10 minutes and fails |
 | the `expected` code block format | `expected-config.md` <-> `doctor.ts expectedConfig()` | doctor checks nothing and passes |
 | skill names | `CLAUDE.md` routes <-> `.claude/skills/` | a route to a skill that does not exist |

@@ -55,6 +55,7 @@ class SuwayomiServer:
     # Metadata keys, shared with the UI (ui/patches, recommendations patch)
     META_KEY = "manga_stack_recommendations"  # the saved lists
     SEEN_KEY = "manga_stack_recommendation_seen"  # on a manga: when the UI showed it, in seconds
+    PINNED_KEY = "webUI_isPinned"  # on a source: "true" if it is pinned in the UI
 
     def load_manga(self) -> list[ServerManga]:
         nodes = self._ask("{ mangas { nodes { id inLibrary meta { key value } } } }")["mangas"]["nodes"]
@@ -86,6 +87,24 @@ class SuwayomiServer:
         self._ask(query, key=self.META_KEY, value=value)
         print(f"saved {len(recommended_items)} lists")
 
+    def load_source_ids(self) -> list[str]:
+        """
+        Returns the sources (manga providers) that are pinned in the UI, those with the most library manga first
+        """
+
+        answer = self._ask("""{
+          sources { nodes { id meta { key value } } }
+          mangas(condition: {inLibrary: true}) { nodes { sourceId } } }""")
+
+        pinned = []
+        for source in answer["sources"]["nodes"]:
+            meta = {pair["key"]: pair["value"] for pair in source["meta"]}
+            if meta.get(self.PINNED_KEY) == "true":
+                pinned.append(source["id"])
+
+        library = [manga["sourceId"] for manga in answer["mangas"]["nodes"]]  # one source id per manga
+        return sorted(pinned, key=library.count, reverse=True)
+
     def search_source(self, source_id: str, title: str) -> list[dict]:
         """
         Returns the manga that a source finds: [{"id": 4695, "title": "Sword-Devouring Swordmaster"}]
@@ -97,7 +116,23 @@ class SuwayomiServer:
         time.sleep(0.3)  # be polite to the source
         return self._ask(query, source=source_id, title=title)["fetchSourceManga"]["mangas"]
 
-    def _ask(self, query: str, **variables: str) -> dict:
+    def has_chapters(self, manga_id: int) -> bool:
+        """
+        Asks the source for the chapters of a manga. The server saves them, as when the UI opens the manga
+        """
+
+        query = """mutation($id: Int!) {
+          fetchMangaAndChapters(input: {id: $id, fetchManga: false, fetchChapters: true}) {
+            chapters { id } } }"""
+        time.sleep(0.3)  # be polite to the source
+        try:
+            return len(self._ask(query, id=manga_id)["fetchMangaAndChapters"]["chapters"]) > 0
+        except RuntimeError as error:
+            if "No chapters found" in str(error):  # the server's error for an empty list
+                return False
+            raise
+
+    def _ask(self, query: str, **variables: str | int) -> dict:
         body = json.dumps({"query": query, "variables": variables}).encode()
         request = urllib.request.Request(dataset.SUWAYOMI, body, dataset.HEADERS)
         answer = json.load(urllib.request.urlopen(request, timeout=60))
@@ -113,10 +148,6 @@ class SourceSearch:
     Remembers the results in RESULTS_FILE, so the same item is searched only once in REMEMBER_DAYS
     """
 
-    SOURCE_IDS = (  # the first source that has the manga wins
-        "2900023289777642714",  # Manga Demon
-        "6247824327199706550",  # Asura Scans
-    )
     MAX_QUERIES = 4  # how many titles of one manga to search for
     REMEMBER_DAYS = 7
 
@@ -125,12 +156,16 @@ class SourceSearch:
 
     def __init__(self, server: SuwayomiServer) -> None:
         self.server = server
+        self.source_ids = server.load_source_ids() 
+        if not self.source_ids:
+            sys.exit("no pinned sources, pin at least one in the UI (Browse -> Sources)")
+
         self.results: dict[str, dict] = {}  # what RESULTS_FILE contains
         if self.RESULTS_FILE.exists():
             self.results = json.loads(self.RESULTS_FILE.read_text())
 
     def find(self, item_id: int, title: str, all_titles: list[str]) -> int | None:
-        """Returns the Suwayomi id of the item, or None if no source has it"""
+        """Returns the Suwayomi id of the item, or None if no source has it with chapters"""
         result = self.results.get(str(item_id))
         if result is None or not self._is_fresh(result):
             manga_id = self._search(title, all_titles)
@@ -140,7 +175,7 @@ class SourceSearch:
         return result["manga_id"]
 
     def missing_items(self) -> list[int]:
-        """AniList ids of the items that no source has"""
+        """AniList ids of the items that no source has with chapters"""
         missing = []
         for item_id, result in self.results.items():
             if result["manga_id"] is None and self._is_fresh(result):
@@ -155,7 +190,10 @@ class SourceSearch:
         return time.time() - result["time"] < self.REMEMBER_DAYS * DAY
 
     def _search(self, title: str, all_titles: list[str]) -> int | None:
-        """Only an exact title counts, so it is never a different manga"""
+        """
+        Only an exact title counts, so it is never a different manga.
+        A manga without chapters does not count, because there is nothing to read
+        """
         known_titles = {dataset._simplify(t) for t in all_titles + [title]}
         known_titles.discard("")
 
@@ -165,10 +203,11 @@ class SourceSearch:
             if other_title.isascii() and other_title not in queries:
                 queries.append(other_title)
 
-        for source_id in self.SOURCE_IDS:
+        for source_id in self.source_ids:
             for query in queries[: self.MAX_QUERIES]:
                 for manga in self.server.search_source(source_id, query):
-                    if dataset._simplify(manga["title"]) in known_titles:
+                    same_title = dataset._simplify(manga["title"]) in known_titles
+                    if same_title and self.server.has_chapters(manga["id"]):
                         return manga["id"]
         return None
 
