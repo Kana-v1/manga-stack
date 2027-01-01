@@ -179,6 +179,7 @@ class Publisher:
     """
 
     EXCLUDED_TYPES = ("manhua",)  # never recommend these. All types: manga, manhwa, manhua, oel, other
+    MIN_RATING = 60  # never recommend manga rated lower (0 to 100). Manga without a rating stay
     SEEN_DAYS = 30  # do not recommend a manga again for so long after the UI showed it
 
     LIST_SIZE = 10
@@ -240,6 +241,7 @@ class Publisher:
 
         # AniList ids that `online` must not return
         exclude = all_items.index[all_items["type"].isin(self.EXCLUDED_TYPES)].tolist()
+        exclude += all_items.index[all_items["rating"] < self.MIN_RATING].tolist()
         exclude += sources.missing_items()
         exclude += sources.items_of(skip)
 
