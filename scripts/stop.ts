@@ -1,9 +1,7 @@
 #!/usr/bin/env bun
 // Stop the Suwayomi server started from this project, and make sure it is gone.
 
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { config, die, flags, info, PROJECT, runScript, SERVER_PATH, serverAnswers, serverPids, stopProcesses, warn } from "./lib.ts";
+import { config, die, flags, info, runScript, SERVER_PATH, serverAnswers, serverPids, stopProcesses, warn } from "./lib.ts";
 
 const opts = flags(
   `
@@ -15,9 +13,7 @@ from its transaction log after a kill, but a clean stop is better.`,
   ["--server-only"],
 );
 
-// Readahead is optional: a checkout without it has no scripts/readahead.ts.
-const withReadahead = existsSync(join(PROJECT, "scripts", "readahead.ts"));
-if (!opts.has("--server-only") && withReadahead) runScript("readahead.ts", ["stop"]);
+if (!opts.has("--server-only")) runScript("readahead.ts", ["stop"]);
 
 const pids = serverPids();
 if (!pids.length) {
