@@ -1,0 +1,529 @@
+diff --git a/lib/src/features/manga_book/presentation/manga_details/widgets/big_screen_manga_details.dart b/lib/src/features/manga_book/presentation/manga_details/widgets/big_screen_manga_details.dart
+index 04654171..cc5b1e70 100644
+--- a/lib/src/features/manga_book/presentation/manga_details/widgets/big_screen_manga_details.dart
++++ b/lib/src/features/manga_book/presentation/manga_details/widgets/big_screen_manga_details.dart
+@@ -34,6 +34,7 @@ import 'manga_description.dart';
+ import 'missing_chapters_tile.dart';
+ import 'recommends_row.dart';
+ import 'series_info_column.dart';
++import 'title_comments.dart';
+ 
+ /// Row-style changes alter heights, so restore by chapter index rather than pixel offset.
+ int? _topChapterIndex(ItemPositionsListener positions) {
+@@ -189,6 +190,7 @@ class BigScreenMangaDetails extends HookConsumerWidget {
+               child: SeriesInfoColumn(
+                 key: ValueKey(mangaId),
+                 expansion: expansion,
++                footer: TitleComments(mangaId: mangaId, url: manga.realUrl),
+                 builder: (expansion) => Column(
+                   crossAxisAlignment: CrossAxisAlignment.start,
+                   children: [
+diff --git a/lib/src/features/manga_book/presentation/manga_details/widgets/series_info_column.dart b/lib/src/features/manga_book/presentation/manga_details/widgets/series_info_column.dart
+index d11735a6..c37e2063 100644
+--- a/lib/src/features/manga_book/presentation/manga_details/widgets/series_info_column.dart
++++ b/lib/src/features/manga_book/presentation/manga_details/widgets/series_info_column.dart
+@@ -34,12 +34,16 @@ class SeriesInfoColumn extends StatefulWidget {
+     super.key,
+     required this.expansion,
+     required this.builder,
++    this.footer,
+   });
+ 
+   final SeriesInfoExpansion expansion;
+ 
+   final Widget Function(SeriesInfoExpansion expansion) builder;
+ 
++  /// Below the column, and not part of the height that expands or collapses the description.
++  final Widget? footer;
++
+   @override
+   State<SeriesInfoColumn> createState() => _SeriesInfoColumnState();
+ }
+@@ -51,15 +55,21 @@ class _SeriesInfoColumnState extends State<SeriesInfoColumn> {
+   @override
+   Widget build(BuildContext context) => LayoutBuilder(
+     builder: (context, constraints) => SingleChildScrollView(
+-      child: _ObserveInfoLayout(
+-        onLayout: () {
+-          if (!mounted) return;
+-          final size = columnKey.currentContext?.size;
+-          if (size != null) {
+-            expansion.updateFit(size.height, constraints.maxHeight);
+-          }
+-        },
+-        child: SizedBox(key: columnKey, child: widget.builder(expansion)),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: [
++          _ObserveInfoLayout(
++            onLayout: () {
++              if (!mounted) return;
++              final size = columnKey.currentContext?.size;
++              if (size != null) {
++                expansion.updateFit(size.height, constraints.maxHeight);
++              }
++            },
++            child: SizedBox(key: columnKey, child: widget.builder(expansion)),
++          ),
++          ?widget.footer,
++        ],
+       ),
+     ),
+   );
+diff --git a/lib/src/features/manga_book/presentation/manga_details/widgets/small_screen_manga_details.dart b/lib/src/features/manga_book/presentation/manga_details/widgets/small_screen_manga_details.dart
+index 6028531c..373952f1 100644
+--- a/lib/src/features/manga_book/presentation/manga_details/widgets/small_screen_manga_details.dart
++++ b/lib/src/features/manga_book/presentation/manga_details/widgets/small_screen_manga_details.dart
+@@ -24,6 +24,7 @@ import 'chapter_list_tile.dart';
+ import 'manga_description.dart';
+ import 'missing_chapters_tile.dart';
+ import 'recommends_row.dart';
++import 'title_comments.dart';
+ 
+ class SmallScreenMangaDetails extends ConsumerWidget {
+   const SmallScreenMangaDetails({
+@@ -78,6 +79,9 @@ class SmallScreenMangaDetails extends ConsumerWidget {
+               SliverToBoxAdapter(
+                 child: RecommendsRow(mangaId: mangaId, mangaTitle: manga.title),
+               ),
++            SliverToBoxAdapter(
++              child: TitleComments(mangaId: mangaId, url: manga.realUrl),
++            ),
+             SliverToBoxAdapter(
+               child: ListTile(
+                 contentPadding: const EdgeInsetsDirectional.only(
+diff --git a/lib/src/features/manga_book/presentation/manga_details/widgets/title_comments.dart b/lib/src/features/manga_book/presentation/manga_details/widgets/title_comments.dart
+new file mode 100644
+index 00000000..1c658886
+--- /dev/null
++++ b/lib/src/features/manga_book/presentation/manga_details/widgets/title_comments.dart
+@@ -0,0 +1,429 @@
++// manga-stack: the comments of a title on its source, in a section that opens on a click.
++// Readahead gets them from the site (readahead/comments.py) and serves them at
++// http://<host>:8765/api/comments?mangaId=N. Read only.
++
++import 'dart:async';
++import 'dart:convert';
++
++import 'package:fluentui_system_icons/fluentui_system_icons.dart';
++import 'package:flutter_hooks/flutter_hooks.dart';
++import 'package:http/http.dart' as http;
++import 'package:material_ui/material_ui.dart';
++
++import '../../../../../utils/extensions/custom_extensions.dart';
++import '../../../../../widgets/desktop/desktop_page_frame.dart';
++
++/// READAHEAD_PORT in manga-stack's stack.conf.
++const _readaheadPort = 8765;
++
++/// SITE in readahead/comments.py. Titles from other sources have no comments section.
++const _site = 'https://demonicscans.org';
++
++/// How many comments to add at a time. The site sends about 100 at once.
++const _step = 20;
++
++class _Comment {
++  _Comment(Map<String, dynamic> json)
++    : id = json['id'] as int,
++      username = json['username'] as String,
++      content = json['content'] as String,
++      createdAt = DateTime.tryParse(json['createdAt'] as String)?.toLocal(),
++      edited = json['editedAt'] != null,
++      likes = json['likes'] as int,
++      replyCount = json['replyCount'] as int,
++      replyName = json['replyName'] as String,
++      pinned = json['pinned'] as bool,
++      deleted = json['deleted'] as bool;
++
++  final int id;
++  final String username;
++  final String content;
++  final DateTime? createdAt;
++  final bool edited;
++  final int likes;
++  final int replyCount;
++
++  /// The user this reply answers. Empty on a comment.
++  final String replyName;
++  final bool pinned;
++  final bool deleted;
++}
++
++/// A part of the comments. [next] is where the next part starts, null after the last one.
++typedef _Part = ({List<_Comment> comments, int total, int? next});
++
++/// [query] selects the comments: `sort` for the comments of the title, `thread` for the replies
++/// to one comment.
++Future<_Part> _fetch(int mangaId, Map<String, String> query, int offset) async {
++  final url = Uri(
++    scheme: Uri.base.scheme,
++    host: Uri.base.host,
++    port: _readaheadPort,
++    path: '/api/comments',
++    queryParameters: {'mangaId': '$mangaId', 'offset': '$offset', ...query},
++  );
++  final response = await http.get(url).timeout(const Duration(seconds: 45));
++  if (response.statusCode != 200) {
++    throw http.ClientException('HTTP ${response.statusCode}', url);
++  }
++  final json =
++      jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
++  return (
++    comments: [
++      for (final item in json['items'] as List)
++        _Comment(item as Map<String, dynamic>),
++    ],
++    total: json['total'] as int,
++    next: json['hasMore'] as bool ? json['nextOffset'] as int : null,
++  );
++}
++
++/// The section on the title page. Nothing is loaded before it is opened.
++class TitleComments extends HookWidget {
++  const TitleComments({super.key, required this.mangaId, required this.url});
++
++  final int mangaId;
++
++  /// The page of the title on its source.
++  final String? url;
++
++  @override
++  Widget build(BuildContext context) {
++    final open = useState(false);
++    final sort = useState('best');
++    final total = useState<int?>(null);
++    if (!(url ?? '').startsWith('$_site/')) return const SizedBox.shrink();
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        const Divider(height: 0),
++        ListTile(
++          contentPadding: const EdgeInsets.symmetric(
++            horizontal: 19,
++          ).onDesktopPageLine(context),
++          title: Text(
++            total.value == null ? 'Comments' : 'Comments (${total.value})',
++          ),
++          trailing: Icon(
++            open.value
++                ? FluentIcons.chevron_up_24_regular
++                : FluentIcons.chevron_down_24_regular,
++          ),
++          onTap: () => open.value = !open.value,
++        ),
++        if (open.value)
++          Padding(
++            padding: const EdgeInsets.fromLTRB(
++              19,
++              0,
++              19,
++              16,
++            ).onDesktopPageLine(context),
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Wrap(
++                  spacing: 8,
++                  children: [
++                    for (final (value, label) in const [
++                      ('best', 'Top'),
++                      ('newest', 'Newest'),
++                    ])
++                      ChoiceChip(
++                        label: Text(label),
++                        selected: sort.value == value,
++                        onSelected: (_) => sort.value = value,
++                      ),
++                  ],
++                ),
++                _CommentList(
++                  key: ValueKey(sort.value),
++                  mangaId: mangaId,
++                  query: {'sort': sort.value},
++                  onTotal: (count) => total.value = count,
++                ),
++              ],
++            ),
++          ),
++      ],
++    );
++  }
++}
++
++/// The comments that [query] selects, [_step] at a time.
++class _CommentList extends HookWidget {
++  const _CommentList({
++    super.key,
++    required this.mangaId,
++    required this.query,
++    this.onTotal,
++  });
++
++  final int mangaId;
++  final Map<String, String> query;
++  final ValueChanged<int>? onTotal;
++
++  @override
++  Widget build(BuildContext context) {
++    final comments = useState(const <_Comment>[]);
++    final shown = useState(_step);
++    final next = useState<int?>(0);
++    final loading = useState(true);
++    final failed = useState(false);
++
++    Future<void> load() async {
++      loading.value = true;
++      failed.value = false;
++      try {
++        final part = await _fetch(mangaId, query, next.value ?? 0);
++        if (!context.mounted) return;
++        comments.value = [...comments.value, ...part.comments];
++        next.value = part.next;
++        onTotal?.call(part.total);
++      } catch (_) {
++        if (!context.mounted) return;
++        failed.value = true;
++      }
++      loading.value = false;
++    }
++
++    useEffect(() {
++      unawaited(load());
++      return null;
++    }, const []);
++
++    void showMore() {
++      shown.value += _step;
++      if (shown.value > comments.value.length && next.value != null) {
++        unawaited(load());
++      }
++    }
++
++    final more = shown.value < comments.value.length || next.value != null;
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.start,
++      children: [
++        for (final comment in comments.value.take(shown.value))
++          _CommentTile(
++            key: ValueKey(comment.id),
++            mangaId: mangaId,
++            comment: comment,
++          ),
++        if (loading.value)
++          const Padding(
++            padding: EdgeInsets.all(12),
++            child: SizedBox.square(
++              dimension: 20,
++              child: CircularProgressIndicator(strokeWidth: 2),
++            ),
++          )
++        else if (failed.value) ...[
++          const Padding(
++            padding: EdgeInsets.only(top: 12),
++            child: Text('The comments did not load. Is readahead running?'),
++          ),
++          TextButton(onPressed: load, child: Text(context.l10n.retry)),
++        ] else if (comments.value.isEmpty)
++          const Padding(
++            padding: EdgeInsets.only(top: 12),
++            child: Text('No comments yet'),
++          )
++        else if (more)
++          TextButton(onPressed: showMore, child: const Text('Show more')),
++      ],
++    );
++  }
++}
++
++/// One comment, or one reply. The replies to a comment load when they are opened.
++class _CommentTile extends HookWidget {
++  const _CommentTile({super.key, required this.mangaId, required this.comment});
++
++  final int mangaId;
++  final _Comment comment;
++
++  @override
++  Widget build(BuildContext context) {
++    final open = useState(false);
++    final colors = context.theme.colorScheme;
++    final faint = context.textTheme.bodySmall?.copyWith(
++      color: colors.onSurfaceVariant,
++    );
++    final replies = comment.replyCount;
++    return Padding(
++      padding: const EdgeInsets.only(top: 14),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Text.rich(
++            TextSpan(
++              style: faint,
++              children: [
++                TextSpan(
++                  text: comment.username,
++                  style: context.textTheme.titleSmall,
++                ),
++                if (comment.replyName.isNotEmpty)
++                  TextSpan(text: ' to ${comment.replyName}'),
++                if (comment.createdAt case final created?)
++                  TextSpan(text: ' · ${created.convertToTimeAgo(context)}'),
++                if (comment.edited) const TextSpan(text: ' · edited'),
++                if (comment.pinned) const TextSpan(text: ' · pinned'),
++                if (comment.likes > 0) TextSpan(text: ' · ${comment.likes} ♥'),
++              ],
++            ),
++          ),
++          const SizedBox(height: 2),
++          if (comment.deleted)
++            Text('This comment was deleted', style: faint)
++          else
++            // Some line breaks come as the two characters \n.
++            _Markup(comment.content.replaceAll(r'\n', '\n').trim()),
++          if (replies > 0)
++            TextButton(
++              onPressed: () => open.value = !open.value,
++              child: Text(
++                open.value
++                    ? 'Hide replies'
++                    : 'Show $replies ${replies == 1 ? 'reply' : 'replies'}',
++              ),
++            ),
++          if (open.value)
++            Container(
++              margin: const EdgeInsets.only(left: 8),
++              padding: const EdgeInsets.only(left: 12),
++              decoration: BoxDecoration(
++                border: Border(
++                  left: BorderSide(color: colors.outlineVariant, width: 2),
++                ),
++              ),
++              child: _CommentList(
++                mangaId: mangaId,
++                query: {'thread': '${comment.id}'},
++              ),
++            ),
++        ],
++      ),
++    );
++  }
++}
++
++/// The markup of the site, from its comments_widget.js: an image, two forms of a spoiler, bold,
++/// italic, underline, strike. Each group is the part inside the marks.
++final _marks = RegExp(
++  r'!\[(?:photo|gif)\]\(([^)\s]+)\)'
++  r'|\|\|([\s\S]+?)\|\|'
++  r'|>!([\s\S]+?)!<'
++  r'|\*\*([^*]+)\*\*'
++  r'|\*([^*\n]+)\*'
++  r'|__([^_]+)__'
++  r'|~~([^~]+)~~',
++  caseSensitive: false,
++);
++
++/// The text of a comment, with its markup.
++class _Markup extends StatelessWidget {
++  const _Markup(this.text);
++
++  final String text;
++
++  @override
++  Widget build(BuildContext context) =>
++      Text.rich(TextSpan(children: _spans(text)));
++
++  static List<InlineSpan> _spans(String text) {
++    final spans = <InlineSpan>[];
++    var end = 0;
++    for (final match in _marks.allMatches(text)) {
++      spans.add(TextSpan(text: text.substring(end, match.start)));
++      spans.add(_span(match));
++      end = match.end;
++    }
++    spans.add(TextSpan(text: text.substring(end)));
++    return spans;
++  }
++
++  static InlineSpan _span(RegExpMatch match) {
++    if (match[1] case final link?) {
++      final url = _imageUrl(link);
++      return url == null
++          ? TextSpan(text: match[0])
++          : WidgetSpan(child: _CommentImage(url));
++    }
++    if (match[2] ?? match[3] case final hidden?) {
++      return WidgetSpan(
++        alignment: PlaceholderAlignment.middle,
++        child: _Spoiler(hidden),
++      );
++    }
++    final (inner, style) = switch (match) {
++      _ when match[4] != null => (
++        match[4]!,
++        const TextStyle(fontWeight: FontWeight.bold),
++      ),
++      _ when match[5] != null => (
++        match[5]!,
++        const TextStyle(fontStyle: FontStyle.italic),
++      ),
++      _ when match[6] != null => (
++        match[6]!,
++        const TextStyle(decoration: TextDecoration.underline),
++      ),
++      _ => (match[7]!, const TextStyle(decoration: TextDecoration.lineThrough)),
++    };
++    return TextSpan(style: style, children: _spans(inner));
++  }
++
++  /// The images that the site itself shows: its own uploads, and GIFs from anywhere.
++  static String? _imageUrl(String link) {
++    if (link.startsWith('/commentsimgs/')) return '$_site$link';
++    final url = Uri.tryParse(link);
++    final web = url != null && (url.isScheme('https') || url.isScheme('http'));
++    return web && url.path.toLowerCase().endsWith('.gif') ? link : null;
++  }
++}
++
++class _CommentImage extends StatelessWidget {
++  const _CommentImage(this.url);
++
++  final String url;
++
++  @override
++  Widget build(BuildContext context) => Padding(
++    padding: const EdgeInsets.symmetric(vertical: 4),
++    child: ConstrainedBox(
++      constraints: const BoxConstraints(maxWidth: 360, maxHeight: 280),
++      child: Image(
++        // An <img> element: the site does not allow other pages to read its images.
++        image: NetworkImage(
++          url,
++          webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
++        ),
++        errorBuilder: (_, _, _) => const Text('(the image did not load)'),
++      ),
++    ),
++  );
++}
++
++/// Hidden until a click.
++class _Spoiler extends HookWidget {
++  const _Spoiler(this.text);
++
++  final String text;
++
++  @override
++  Widget build(BuildContext context) {
++    final open = useState(false);
++    return InkWell(
++      onTap: () => open.value = !open.value,
++      child: Container(
++        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
++        decoration: BoxDecoration(
++          color: context.theme.colorScheme.surfaceContainerHighest,
++          borderRadius: BorderRadius.circular(4),
++        ),
++        child: open.value ? _Markup(text) : const Text('Spoiler'),
++      ),
++    );
++  }
++}

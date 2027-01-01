@@ -55,6 +55,8 @@ On conflict, these win over this doc and over skills that paraphrase them.
 | `ui/patches/suwayomi-tsumiru-continue-reading-link.patch` | the continue-reading button as a link (nested `WebRouteLink`s) |
 | `ui/patches/suwayomi-tsumiru-library-refresh.patch` | the periodic and the forced reload of the library's read progress |
 | `ui/patches/suwayomi-tsumiru-recommendations.patch` | the recommended titles above the library, their line and button |
+| `ui/patches/suwayomi-tsumiru-title-comments.patch` | the comments section on the title page |
+| `readahead/comments.py` | how the comments of a title are found on Manga Demon |
 | `recommendations/publish.py` | which titles are recommended, and how they are found on the sources |
 | `.claude/skills/stack-doctor/references/expected-config.md` | the intended server settings |
 | `ui/clone.ts` `lintPatch()` | the patch lint rules |
@@ -74,6 +76,8 @@ The seams where drift is silent. Check both sides when touching either.
 | the record of readahead's downloads | `download_record.add` before every download it starts (`jobs.py`) <-> `cleanup.py`, which deletes only recorded downloads | a download it made is never cleaned up (not recorded), or one it did not make is deleted (recorded wrongly) |
 | readahead's port 8765 | `READAHEAD_PORT` in `stack.conf` <-> `_readaheadPort` in the bubble-text patch | the reader shows no bubble boxes |
 | the text file of a chapter (`/api/ocr`): `pages[].index`, `regions[].box` (fractions), `pages[].panels` (fractions) | `readahead/ocr.py read_chapter` and `ads.py shift` <-> `bubble_text_layer.dart _fetch` | no bubble boxes, or clicks that stop in the wrong place |
+| the comments of a title (`/api/comments`): the fields of `Comment` and `Comments` in `datatypes.py`, the site address and the port | `readahead/comments.py` (`SITE`) <-> `title_comments.dart` (`_site`, `_readaheadPort`) in the title-comments patch | no comments section, or "The comments did not load" |
+| Manga Demon's own comments API (`comments_api.php`) and the discussion id in the HTML of a title page | the site <-> `readahead/comments.py` | "The comments did not load", the reason is in `readahead.out` |
 | the tag key `manga_stack_upscaled` | `readahead/tags.py KEY` <-> `isUpscaled` in the upscaled-mark patch | the "HD" mark never shows |
 | the global meta `manga_stack_recommendations`: `{"updated": seconds, "request": id, "lists": [[manga ids]]}`, at most 4096 characters | `recommendations/publish.py` <-> `library_recommendations.dart` in the recommendations patch | no recommendations above the library |
 | the "New" button: its request id in the global meta `manga_stack_recommendations_request`, the same id in `request` above is the answer | `library_recommendations.dart` <-> `readahead/recommendations.py` and `publish.py` | the button waits 3 minutes, then says that there is nothing new |

@@ -29,6 +29,7 @@ ui/
 | `suwayomi-tsumiru-continue-reading-link.patch` | library: the continue-reading button on a cover is a link to the next unread chapter, so a middle click or Ctrl+click opens the reader in a new tab. A link inside another link (`WebRouteLink`) lends its location to the outer `<a>` while the mouse is over it |
 | `suwayomi-tsumiru-library-refresh.patch` | library: reloads the titles and their read progress every 10 minutes while it is open, and when the tab comes back to the front (at most every 30 s). A toolbar button ("Refresh read progress") reloads at once. No source update |
 | `suwayomi-tsumiru-recommendations.patch` | library: a list of recommended titles above the library, with a line under it. One button on the line shows the next list. "New" asks readahead for a list of titles that were not shown yet. The lists come from the global meta `manga_stack_recommendations`, which `recommendations/publish.py` writes. Shown titles get the manga meta `manga_stack_recommendation_seen`. Hidden during a search |
+| `suwayomi-tsumiru-title-comments.patch` | title page: a "Comments" section with the comments of the title on Manga Demon, from readahead (`/api/comments` on port 8765). It loads when it is opened. Read only. Titles from other sources do not have it |
 
 ## Building
 

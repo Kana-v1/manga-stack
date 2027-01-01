@@ -251,3 +251,32 @@ class ChapterText(Struct):
     dropped: int  # regions read without a word in them
     missing_pages: list[int] = []  # the indexes of the pages in error (older files do not have it)
     pages: list[TextPage]
+
+
+# ---------------------------------------------------------------- the comments of a title (comments.py)
+
+
+class Comment(Struct):
+    """One comment or reply. The site writes these names in snake_case, /api/comments in camelCase."""
+
+    id: int
+    username: str
+    # Text with the markup of the site: **bold**, *italic*, __underline__, ~~strike~~, ||spoiler||,
+    # ![photo](/path), ![gif](url). A line break can also be the two characters \\n.
+    content: str
+    created_at: str  # "2026-05-27T02:14:07+05:30"
+    edited_at: str | None
+    likes: int
+    reply_count: int  # 0 on a reply
+    reply_name: str  # the user a reply answers, "" on a comment
+    pinned: bool
+    deleted: bool  # its replies stay
+
+
+class Comments(Struct):
+    """A part of the comments of a title, or of the replies to one comment."""
+
+    items: list[Comment]
+    total: int  # all comments of the title, with the replies
+    next_offset: int  # where the next part starts
+    has_more: bool

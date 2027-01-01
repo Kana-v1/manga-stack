@@ -7,6 +7,8 @@ POST /api/pass                         a pass now: library update, delete those 
                                        queue those chapters, fix the tags of the chapter list
 GET  /api/chapter-status?chapterId=N[&kind=text]  the job of a chapter: idle, queued, ..., done or error
 GET  /api/ocr?chapterId=N              the recognised text of a chapter, for the bubble boxes of the reader
+GET  /api/comments?mangaId=N[&sort=newest][&offset=N]  the comments of a title on its source, best first
+GET  /api/comments?mangaId=N&thread=ID[&offset=N]  the replies to one comment
 GET  /health                           the model, the last and next pass, and the unfinished jobs
 
 Passes also run every READAHEAD_INTERVAL_MINUTES. Each pass adds a line to the pass history.
@@ -36,6 +38,7 @@ The modules in this folder:
   pages.py            page files, and the model that upscales them on the GPU
   ads.py              the ad panels of scanlators in the pages of a chapter, found through its text
   ocr.py              the text of speech bubbles and captions (scripts/readahead.ts ocr ID)
+  comments.py         the comments of a title on its source, for the title page
   config.py           settings, from stack.conf
   datatypes.py        the records that it reads and writes, as structs
 
@@ -54,6 +57,7 @@ from urllib.parse import parse_qs, urlsplit
 from pydantic_core import to_jsonable_python
 
 import background
+import comments
 import follow
 import history
 import jobs
@@ -73,7 +77,7 @@ from datatypes import Health, Kind, ModelInfo
 
 log = logging.getLogger("readahead")
 MODEL = ModelInfo(device="?", dtype="?", scale=0)  # set at the start, from jobs.check_model()
-# The reader runs on the origin of the server. Only the reader can read /api/ocr from the browser.
+# The UI runs on the origin of the server. Only the UI can read /api/ocr and /api/comments from the browser.
 READER_ORIGINS = {f"http://{host}:{urlsplit(SERVER_URL).port}" for host in ("127.0.0.1", "localhost")}
 
 
@@ -116,6 +120,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(lambda: jobs.status(int(query["chapterId"][0]), kind))
         elif url.path == "/api/ocr":
             self.chapter_text(url.query)
+        elif url.path == "/api/comments":
+            self.title_comments(url.query)
         else:
             self.reply(404, {"error": "not found"})
 
@@ -139,6 +145,27 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError):
             return self.reply(400, {"error": "chapterId missing"}, cors=True)
         self.reply(200 if text else 404, text or {"error": "no text for this chapter"}, cors=True)
+
+    def title_comments(self, query: str) -> None:
+        values = parse_qs(query)
+        try:
+            manga_id = int(values["mangaId"][0])
+            offset = int(values.get("offset", ["0"])[0])
+            thread = int(values.get("thread", ["0"])[0])
+        except (KeyError, ValueError):
+            return self.reply(400, {"error": "mangaId missing, or not a number"}, cors=True)
+        sort: comments.Sort = "newest" if values.get("sort") == ["newest"] else "best"
+        try:
+            if thread:
+                answer = comments.replies(manga_id, thread, offset)
+            else:
+                answer = comments.threads(manga_id, sort, offset)
+        except comments.NoComments as exc:
+            return self.reply(404, {"error": str(exc)}, cors=True)
+        except Exception as exc:
+            log.exception("comments of title %s failed", manga_id)
+            return self.reply(502, {"error": str(exc)}, cors=True)
+        self.reply(200, answer, cors=True)
 
     def reply(self, code: int, obj: object, cors: bool = False) -> None:
         # a struct (datatypes.py) becomes its JSON, with the camelCase names
